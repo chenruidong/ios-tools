@@ -13,23 +13,26 @@ struct NotepadApp: App {
         self.openListOnLaunch = args.contains("-openNoteList")
         self.previewStackFanOnLaunch = args.contains("-previewStackFan")
 
+        let createdStore: ScratchpadStore
         if args.contains("-clearOnLaunch") {
-            let s = ScratchpadStore(initialOverrideNotes: [""])
-            s.saveNow()
-            _store = StateObject(wrappedValue: s)
+            createdStore = ScratchpadStore(initialOverrideNotes: [""])
+            createdStore.saveNow()
         } else if let idx = args.firstIndex(of: "-seedNotes"), idx + 1 < args.count {
             let items = args[idx + 1].components(separatedBy: "|||")
-            let s = ScratchpadStore(initialOverrideNotes: items)
-            s.saveNow()
-            _store = StateObject(wrappedValue: s)
+            createdStore = ScratchpadStore(initialOverrideNotes: items)
+            createdStore.saveNow()
         } else if let idx = args.firstIndex(of: "-seedText"), idx + 1 < args.count {
             let seeded = args[idx + 1]
-            let s = ScratchpadStore(initialOverrideNotes: [seeded])
-            s.saveNow()
-            _store = StateObject(wrappedValue: s)
+            createdStore = ScratchpadStore(initialOverrideNotes: [seeded])
+            createdStore.saveNow()
         } else {
-            _store = StateObject(wrappedValue: ScratchpadStore())
+            createdStore = ScratchpadStore()
         }
+
+        NewNoteActionBridge.register {
+            createdStore.startNewNoteFromAction()
+        }
+        _store = StateObject(wrappedValue: createdStore)
     }
 
     var body: some Scene {
@@ -39,6 +42,11 @@ struct NotepadApp: App {
                 openListOnLaunch: openListOnLaunch,
                 previewStackFanOnLaunch: previewStackFanOnLaunch
             )
+            .onOpenURL { url in
+                if NotepadURL.isNewNote(url) {
+                    store.startNewNoteFromAction()
+                }
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .inactive || newPhase == .background {
                     store.saveNow()

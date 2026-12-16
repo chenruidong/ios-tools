@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Generate Notepad.xcodeproj (iOS/iPadOS app + unit tests) using only standard Python.
+"""Generate Notepad.xcodeproj (iOS/iPadOS app + Action Button ControlWidget extension + unit tests)
+using only standard Python.
 
 Signing team and bundle ID prefix are inherited from ../Config.xcconfig (which optionally
 includes gitignored ../local.xcconfig) so no personal identifiers are committed.
@@ -24,12 +25,25 @@ def add(name: str, value: str) -> None:
 
 
 app_files = sorted((ROOT / "App").rglob("*.swift"))
+shared_files = sorted((ROOT / "Shared").rglob("*.swift"))
+controls_files = sorted((ROOT / "Controls").rglob("*.swift"))
 test_files = sorted((ROOT / "Tests").rglob("*.swift"))
 
 for f in app_files:
     rel = str(f.relative_to(ROOT))
     add(rel, f'isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "{rel}"; sourceTree = "<group>";')
     add(rel + ":app-build", f"isa = PBXBuildFile; fileRef = {uid(rel)};")
+
+for f in shared_files:
+    rel = str(f.relative_to(ROOT))
+    add(rel, f'isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "{rel}"; sourceTree = "<group>";')
+    add(rel + ":app-build", f"isa = PBXBuildFile; fileRef = {uid(rel)};")
+    add(rel + ":controls-build", f"isa = PBXBuildFile; fileRef = {uid(rel)};")
+
+for f in controls_files:
+    rel = str(f.relative_to(ROOT))
+    add(rel, f'isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "{rel}"; sourceTree = "<group>";')
+    add(rel + ":controls-build", f"isa = PBXBuildFile; fileRef = {uid(rel)};")
 
 for f in test_files:
     rel = str(f.relative_to(ROOT))
@@ -40,23 +54,43 @@ add("config-xcconfig", 'isa = PBXFileReference; lastKnownFileType = text.xcconfi
 add("assets", 'isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "App/Assets.xcassets"; sourceTree = "<group>";')
 add("assets-build", f'isa = PBXBuildFile; fileRef = {uid("assets")};')
 add("info-plist", 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App/Info.plist"; sourceTree = "<group>";')
+add("controls-info-plist", 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Controls/Info.plist"; sourceTree = "<group>";')
 
 add("product-app", 'isa = PBXFileReference; explicitFileType = wrapper.application; path = "Notepad.app"; sourceTree = BUILT_PRODUCTS_DIR;')
+add("product-controls", 'isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = "NotepadControls.appex"; sourceTree = BUILT_PRODUCTS_DIR;')
 add("product-tests", 'isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = "NotepadTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR;')
 
+add("embed-controls-build", f'isa = PBXBuildFile; fileRef = {uid("product-controls")}; settings = {{ ATTRIBUTES = (RemoveHeadersOnCopy, ); }};')
+
 add("group-app", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in app_files) + f',{uid("assets")},{uid("info-plist")}); name = App; sourceTree = "<group>";')
+add("group-shared", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in shared_files) + '); name = Shared; sourceTree = "<group>";')
+add("group-controls", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in controls_files) + f',{uid("controls-info-plist")}); name = Controls; sourceTree = "<group>";')
 add("group-tests", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in test_files) + '); name = Tests; sourceTree = "<group>";')
-add("group-products", f'isa = PBXGroup; children = ({uid("product-app")},{uid("product-tests")}); name = Products; sourceTree = "<group>";')
-add("group-main", f'isa = PBXGroup; children = ({uid("config-xcconfig")},{uid("group-app")},{uid("group-tests")},{uid("group-products")}); sourceTree = "<group>";')
+add("group-products", f'isa = PBXGroup; children = ({uid("product-app")},{uid("product-controls")},{uid("product-tests")}); name = Products; sourceTree = "<group>";')
+add("group-main", f'isa = PBXGroup; children = ({uid("config-xcconfig")},{uid("group-app")},{uid("group-shared")},{uid("group-controls")},{uid("group-tests")},{uid("group-products")}); sourceTree = "<group>";')
 
 add(
     "phase-app-sources",
     "isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ("
-    + ",".join(uid(str(f.relative_to(ROOT)) + ":app-build") for f in app_files)
+    + ",".join(uid(str(f.relative_to(ROOT)) + ":app-build") for f in app_files + shared_files)
     + "); runOnlyForDeploymentPostprocessing = 0;",
 )
 add("phase-app-frameworks", "isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;")
 add("phase-app-resources", f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({uid("assets-build")}); runOnlyForDeploymentPostprocessing = 0;')
+add(
+    "phase-app-embed-extensions",
+    f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; '
+    f'files = ({uid("embed-controls-build")}); name = "Embed Foundation Extensions"; runOnlyForDeploymentPostprocessing = 0;',
+)
+
+add(
+    "phase-controls-sources",
+    "isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ("
+    + ",".join(uid(str(f.relative_to(ROOT)) + ":controls-build") for f in controls_files + shared_files)
+    + "); runOnlyForDeploymentPostprocessing = 0;",
+)
+add("phase-controls-frameworks", "isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;")
+add("phase-controls-resources", "isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;")
 
 add(
     "phase-test-sources",
@@ -66,10 +100,13 @@ add(
 )
 add("phase-test-frameworks", "isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;")
 
+add("controls-proxy", f'isa = PBXContainerItemProxy; containerPortal = {uid("project")}; proxyType = 1; remoteGlobalIDString = {uid("target-controls")}; remoteInfo = NotepadControls;')
+add("controls-dep", f'isa = PBXTargetDependency; target = {uid("target-controls")}; targetProxy = {uid("controls-proxy")};')
+
 add("test-proxy", f'isa = PBXContainerItemProxy; containerPortal = {uid("project")}; proxyType = 1; remoteGlobalIDString = {uid("target-app")}; remoteInfo = Notepad;')
 add("test-dep", f'isa = PBXTargetDependency; target = {uid("target-app")}; targetProxy = {uid("test-proxy")};')
 
-for scope in ["project", "app", "tests"]:
+for scope in ["project", "app", "controls", "tests"]:
     for config in ["Debug", "Release"]:
         common = (
             "ALWAYS_SEARCH_USER_PATHS = NO; "
@@ -91,8 +128,23 @@ for scope in ["project", "app", "tests"]:
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad"; '
                 "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
-                "CURRENT_PROJECT_VERSION = 2; "
-                "MARKETING_VERSION = 1.1.0; "
+                "CURRENT_PROJECT_VERSION = 3; "
+                "MARKETING_VERSION = 1.2.0; "
+                "CODE_SIGN_STYLE = Automatic; "
+            )
+        elif scope == "controls":
+            common += (
+                "IPHONEOS_DEPLOYMENT_TARGET = 18.0; "
+                "PRODUCT_NAME = NotepadControls; "
+                'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad.Controls"; '
+                "GENERATE_INFOPLIST_FILE = YES; "
+                "INFOPLIST_FILE = Controls/Info.plist; "
+                'INFOPLIST_KEY_CFBundleDisplayName = "Notepad Controls"; '
+                "CURRENT_PROJECT_VERSION = 3; "
+                "MARKETING_VERSION = 1.2.0; "
+                "SKIP_INSTALL = YES; "
+                "APPLICATION_EXTENSION_API_ONLY = YES; "
+                'LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); '
                 "CODE_SIGN_STYLE = Automatic; "
             )
         elif scope == "tests":
@@ -112,10 +164,18 @@ for scope in ["project", "app", "tests"]:
     )
 
 add(
+    "target-controls",
+    f'isa = PBXNativeTarget; buildConfigurationList = {uid("controls:configs")}; '
+    f'buildPhases = ({uid("phase-controls-sources")},{uid("phase-controls-frameworks")},{uid("phase-controls-resources")}); '
+    f'buildRules = (); dependencies = (); name = NotepadControls; productName = NotepadControls; '
+    f'productReference = {uid("product-controls")}; productType = "com.apple.product-type.app-extension";',
+)
+
+add(
     "target-app",
     f'isa = PBXNativeTarget; buildConfigurationList = {uid("app:configs")}; '
-    f'buildPhases = ({uid("phase-app-sources")},{uid("phase-app-frameworks")},{uid("phase-app-resources")}); '
-    f'buildRules = (); dependencies = (); name = Notepad; productName = Notepad; '
+    f'buildPhases = ({uid("phase-app-sources")},{uid("phase-app-frameworks")},{uid("phase-app-resources")},{uid("phase-app-embed-extensions")}); '
+    f'buildRules = (); dependencies = ({uid("controls-dep")}); name = Notepad; productName = Notepad; '
     f'productReference = {uid("product-app")}; productType = "com.apple.product-type.application";',
 )
 add(
@@ -132,7 +192,7 @@ add(
     f'buildConfigurationList = {uid("project:configs")}; compatibilityVersion = "Xcode 14.0"; '
     f'developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base); '
     f'mainGroup = {uid("group-main")}; productRefGroup = {uid("group-products")}; '
-    f'projectDirPath = ""; projectRoot = ""; targets = ({uid("target-app")},{uid("target-tests")});',
+    f'projectDirPath = ""; projectRoot = ""; targets = ({uid("target-app")},{uid("target-controls")},{uid("target-tests")});',
 )
 
 pbxproj = (
@@ -148,6 +208,10 @@ app_ref = (
     f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{uid("target-app")}" '
     f'BuildableName="Notepad.app" BlueprintName="Notepad" ReferencedContainer="container:Notepad.xcodeproj"/>'
 )
+controls_ref = (
+    f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{uid("target-controls")}" '
+    f'BuildableName="NotepadControls.appex" BlueprintName="NotepadControls" ReferencedContainer="container:Notepad.xcodeproj"/>'
+)
 test_ref = (
     f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{uid("target-tests")}" '
     f'BuildableName="NotepadTests.xctest" BlueprintName="NotepadTests" ReferencedContainer="container:Notepad.xcodeproj"/>'
@@ -158,6 +222,9 @@ test_ref = (
 <Scheme LastUpgradeVersion="1600" version="1.7">
    <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
       <BuildActionEntries>
+         <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
+            {controls_ref}
+         </BuildActionEntry>
          <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
             {app_ref}
          </BuildActionEntry>
@@ -186,4 +253,4 @@ test_ref = (
 """
 )
 
-print(f"Generated {PROJECT} ({len(app_files)} app sources, {len(test_files)} test files)")
+print(f"Generated {PROJECT} ({len(app_files)} app sources, {len(controls_files)} control sources, {len(test_files)} test files)")

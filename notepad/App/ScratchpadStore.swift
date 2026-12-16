@@ -90,6 +90,8 @@ final class ScratchpadStore: ObservableObject {
     }
 
     @Published private(set) var undoSnapshot: String?
+    @Published private(set) var actionRequestToken = UUID()
+    private(set) var hasPendingActionFocus = false
 
     var canUndo: Bool {
         undoSnapshot != nil
@@ -168,6 +170,34 @@ final class ScratchpadStore: ObservableObject {
         switchToNote(note)
         saveNow()
         return note
+    }
+
+    /// Triggered by the iPhone Action Button, Control Center control, Shortcut, or `notepad://new`.
+    /// Creates a fresh blank note if the current note has content, or reuses the current note when
+    /// it is already blank, then signals the UI to focus the editor immediately.
+    @discardableResult
+    func startNewNoteFromAction() -> Bool {
+        let createdNew: Bool
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            undoSnapshot = nil
+            if !text.isEmpty {
+                text = ""
+                saveNow()
+            }
+            createdNew = false
+        } else {
+            createNewNote()
+            createdNew = true
+        }
+        hasPendingActionFocus = true
+        actionRequestToken = UUID()
+        return createdNew
+    }
+
+    func consumePendingActionFocus() -> Bool {
+        guard hasPendingActionFocus else { return false }
+        hasPendingActionFocus = false
+        return true
     }
 
     func selectNote(id: UUID) {

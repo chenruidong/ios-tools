@@ -29,8 +29,15 @@ struct ContentView: View {
             NoteListSheet(store: store)
         }
         .onAppear {
-            if openListOnLaunch && store.hasMultipleNotes {
+            if store.consumePendingActionFocus() {
+                applyActionFocus()
+            } else if openListOnLaunch && store.hasMultipleNotes {
                 showingNoteList = true
+            }
+        }
+        .onChange(of: store.actionRequestToken) { _, _ in
+            if store.consumePendingActionFocus() {
+                applyActionFocus()
             }
         }
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
@@ -228,6 +235,14 @@ struct ContentView: View {
     private func performNewNote() {
         store.createNewNote()
         pendingSelection = NSRange(location: 0, length: 0)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        showToast("New note", showUndo: false, duration: 1.6)
+    }
+
+    private func applyActionFocus() {
+        showingNoteList = false
+        pendingSelection = NSRange(location: 0, length: 0)
+        isFocused = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         showToast("New note", showUndo: false, duration: 1.6)
     }

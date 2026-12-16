@@ -166,4 +166,33 @@ final class NotepadTests: XCTestCase {
         XCTAssertFalse(store.clear())
         XCTAssertFalse(store.canUndo)
     }
+
+    func testActionButtonStartsNewNoteAndReusesBlankNote() {
+        let store = ScratchpadStore(directoryURL: tempDir)
+        store.text = "Existing note"
+        let firstID = store.activeNoteID
+
+        // Non-empty active note -> creates new blank note and requests editor focus
+        XCTAssertTrue(store.startNewNoteFromAction())
+        XCTAssertEqual(store.notes.count, 2)
+        XCTAssertNotEqual(store.activeNoteID, firstID)
+        XCTAssertEqual(store.text, "")
+        XCTAssertTrue(store.consumePendingActionFocus())
+        XCTAssertFalse(store.consumePendingActionFocus())
+
+        // Pressing Action Button again while already on a blank note -> reuses it
+        let secondID = store.activeNoteID
+        XCTAssertFalse(store.startNewNoteFromAction())
+        XCTAssertEqual(store.notes.count, 2)
+        XCTAssertEqual(store.activeNoteID, secondID)
+        XCTAssertTrue(store.consumePendingActionFocus())
+    }
+
+    func testNotepadURLParsing() {
+        XCTAssertTrue(NotepadURL.isNewNote(URL(string: "notepad://new")!))
+        XCTAssertTrue(NotepadURL.isNewNote(URL(string: "NOTEPAD://NEW")!))
+        XCTAssertTrue(NotepadURL.isNewNote(URL(string: "notepad:///new")!))
+        XCTAssertFalse(NotepadURL.isNewNote(URL(string: "notepad://other")!))
+        XCTAssertFalse(NotepadURL.isNewNote(URL(string: "https://example.com/new")!))
+    }
 }

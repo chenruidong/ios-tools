@@ -1,0 +1,15 @@
+# Local signing & device overrides (never commit personal IDs)
+local.xcconfig
+.env.local
+
+# Xcode / Swift build artifacts
+build/
+**/build/
+DerivedData/
+**/DerivedData/
+.build/
+**/.build/
+*.xcuserdata/
+**/xcuserdata/
+*.xcscmblueprint
+.DS_Store

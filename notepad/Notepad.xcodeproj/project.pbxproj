@@ -1,0 +1,48 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+CECBEFE29ECD848A3F6537C7 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ContentView.swift"; sourceTree = "<group>"; };
+02A83C49C43E631AA067FB50 = { isa = PBXBuildFile; fileRef = CECBEFE29ECD848A3F6537C7; };
+8F6B387A3AA2335DDE3C9C1A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/NotepadApp.swift"; sourceTree = "<group>"; };
+BD6ACAD9C74C212F1810DA81 = { isa = PBXBuildFile; fileRef = 8F6B387A3AA2335DDE3C9C1A; };
+B503426D44397B4A379BDCED = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ScratchpadStore.swift"; sourceTree = "<group>"; };
+2E8D0384C812CF5BF4CF3479 = { isa = PBXBuildFile; fileRef = B503426D44397B4A379BDCED; };
+7E8479E9A0871BD96E14D8EE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ScratchpadTextView.swift"; sourceTree = "<group>"; };
+4C0180AA70A0AA52761AB9CD = { isa = PBXBuildFile; fileRef = 7E8479E9A0871BD96E14D8EE; };
+D8E5401BC465B01C9332CA03 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Tests/NotepadTests.swift"; sourceTree = "<group>"; };
+044A740EC1EFBE0FC5BC67F9 = { isa = PBXBuildFile; fileRef = D8E5401BC465B01C9332CA03; };
+D3E2C4FC67F0FEFB3E3F5B73 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Config.xcconfig; path = "../Config.xcconfig"; sourceTree = "<group>"; };
+8BF729FFE074CAEE622C0292 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "App/Assets.xcassets"; sourceTree = "<group>"; };
+5522B3B3B2EACC1C8F9BEAAC = { isa = PBXBuildFile; fileRef = 8BF729FFE074CAEE622C0292; };
+0DD8B30AF202F01B34F37069 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App/Info.plist"; sourceTree = "<group>"; };
+8A677C6962E0A9A479527735 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = "Notepad.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+2279674F756CC6F75CFEABE2 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = "NotepadTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+79F53C14AD822858C2024F2E = { isa = PBXGroup; children = (CECBEFE29ECD848A3F6537C7,8F6B387A3AA2335DDE3C9C1A,B503426D44397B4A379BDCED,7E8479E9A0871BD96E14D8EE,8BF729FFE074CAEE622C0292,0DD8B30AF202F01B34F37069); name = App; sourceTree = "<group>"; };
+210A2F395737053F89623DDB = { isa = PBXGroup; children = (D8E5401BC465B01C9332CA03); name = Tests; sourceTree = "<group>"; };
+790D92D7546564BD63D7CABE = { isa = PBXGroup; children = (8A677C6962E0A9A479527735,2279674F756CC6F75CFEABE2); name = Products; sourceTree = "<group>"; };
+FDCE55458AEDB923E3349CD3 = { isa = PBXGroup; children = (D3E2C4FC67F0FEFB3E3F5B73,79F53C14AD822858C2024F2E,210A2F395737053F89623DDB,790D92D7546564BD63D7CABE); sourceTree = "<group>"; };
+1CBEF2E10D82C00802F07FEA = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (02A83C49C43E631AA067FB50,BD6ACAD9C74C212F1810DA81,2E8D0384C812CF5BF4CF3479,4C0180AA70A0AA52761AB9CD); runOnlyForDeploymentPostprocessing = 0; };
+707E49EF16439BAC2A41D917 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+88EFD0C87DA797FF8B62F854 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (5522B3B3B2EACC1C8F9BEAAC); runOnlyForDeploymentPostprocessing = 0; };
+4D2C00DF392B3C5806E29B22 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (044A740EC1EFBE0FC5BC67F9); runOnlyForDeploymentPostprocessing = 0; };
+005D25A3F3CEA443C6D577E3 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+DAB01D73CBBCF1FEDE84E2D6 = { isa = PBXContainerItemProxy; containerPortal = 244210E48437B6556980A702; proxyType = 1; remoteGlobalIDString = 9D0D8F0019B9AC4D4809CB3F; remoteInfo = Notepad; };
+72E38AE4860B1840B05EE635 = { isa = PBXTargetDependency; target = 9D0D8F0019B9AC4D4809CB3F; targetProxy = DAB01D73CBBCF1FEDE84E2D6; };
+2B23A31EEC75B029432F2445 = { isa = XCBuildConfiguration; baseConfigurationReference = D3E2C4FC67F0FEFB3E3F5B73; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; ENABLE_TESTABILITY = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;  }; name = Debug; };
+07CA1E69F6068DEA30A4DA6B = { isa = XCBuildConfiguration; baseConfigurationReference = D3E2C4FC67F0FEFB3E3F5B73; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; ENABLE_TESTABILITY = YES;  }; name = Release; };
+F905B102B4F13BD6617D8EB3 = { isa = XCConfigurationList; buildConfigurations = (2B23A31EEC75B029432F2445,07CA1E69F6068DEA30A4DA6B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+AA9B1D3BE1353EBD76471D11 = { isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; ENABLE_TESTABILITY = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; PRODUCT_NAME = Notepad; PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = App/Info.plist; INFOPLIST_KEY_CFBundleDisplayName = "Notepad"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; CODE_SIGN_STYLE = Automatic;  }; name = Debug; };
+1E2E67F111F111E446D58E6C = { isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; ENABLE_TESTABILITY = YES; PRODUCT_NAME = Notepad; PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = App/Info.plist; INFOPLIST_KEY_CFBundleDisplayName = "Notepad"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; CODE_SIGN_STYLE = Automatic;  }; name = Release; };
+900621C63942CF97857E701F = { isa = XCConfigurationList; buildConfigurations = (AA9B1D3BE1353EBD76471D11,1E2E67F111F111E446D58E6C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+E34EE53A3E62A34779B371CD = { isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; ENABLE_TESTABILITY = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; PRODUCT_NAME = NotepadTests; PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad.Tests"; GENERATE_INFOPLIST_FILE = YES; BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Notepad.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Notepad"; CODE_SIGN_STYLE = Automatic;  }; name = Debug; };
+E97F71539C04187DB94DC132 = { isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; ENABLE_TESTABILITY = YES; PRODUCT_NAME = NotepadTests; PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad.Tests"; GENERATE_INFOPLIST_FILE = YES; BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Notepad.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Notepad"; CODE_SIGN_STYLE = Automatic;  }; name = Release; };
+53831008AF94CB3E08F0279F = { isa = XCConfigurationList; buildConfigurations = (E34EE53A3E62A34779B371CD,E97F71539C04187DB94DC132); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+9D0D8F0019B9AC4D4809CB3F = { isa = PBXNativeTarget; buildConfigurationList = 900621C63942CF97857E701F; buildPhases = (1CBEF2E10D82C00802F07FEA,707E49EF16439BAC2A41D917,88EFD0C87DA797FF8B62F854); buildRules = (); dependencies = (); name = Notepad; productName = Notepad; productReference = 8A677C6962E0A9A479527735; productType = "com.apple.product-type.application"; };
+FF827A1314E3778FACCC6691 = { isa = PBXNativeTarget; buildConfigurationList = 53831008AF94CB3E08F0279F; buildPhases = (4D2C00DF392B3C5806E29B22,005D25A3F3CEA443C6D577E3); buildRules = (); dependencies = (72E38AE4860B1840B05EE635); name = NotepadTests; productName = NotepadTests; productReference = 2279674F756CC6F75CFEABE2; productType = "com.apple.product-type.bundle.unit-test"; };
+244210E48437B6556980A702 = { isa = PBXProject; attributes = { LastUpgradeCheck = 1600; TargetAttributes = { FF827A1314E3778FACCC6691 = { TestTargetID = 9D0D8F0019B9AC4D4809CB3F; }; }; }; buildConfigurationList = F905B102B4F13BD6617D8EB3; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base); mainGroup = FDCE55458AEDB923E3349CD3; productRefGroup = 790D92D7546564BD63D7CABE; projectDirPath = ""; projectRoot = ""; targets = (9D0D8F0019B9AC4D4809CB3F,FF827A1314E3778FACCC6691); };
+	};
+	rootObject = 244210E48437B6556980A702;
+}

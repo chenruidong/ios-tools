@@ -1,0 +1,8 @@
+// Shared Xcode build configuration for all apps in ios-tools.
+// To configure your own Apple Developer Team ID and bundle identifier prefix,
+// copy local.xcconfig.example to local.xcconfig (gitignored).
+
+BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+
+#include? "local.xcconfig"

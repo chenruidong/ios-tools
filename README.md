@@ -1,0 +1,57 @@
+# ios-tools
+
+A collection of small, single-purpose iOS apps I build for personal use. Each top-level directory is a self-contained Xcode app with zero third-party dependencies.
+
+## Tools
+
+| Directory | App | Description |
+| --- | --- | --- |
+| [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving scratchpad with one-tap **Paste** (no long-press or paste permission prompt), **Copy All**, and **Clear** with instant Undo. |
+
+## Quick Start
+
+### 1. Configure signing (once for the whole repo)
+
+```bash
+cp local.xcconfig.example local.xcconfig
+```
+
+Edit `local.xcconfig` (gitignored) with your Apple Developer Team ID and bundle identifier prefix:
+
+```xcconfig
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+BUNDLE_ID_PREFIX = local.personal
+```
+
+Optionally copy `.env.local.example` to `.env.local` if you want to pin a specific CoreDevice UUID for CLI deploys (otherwise `scripts/deploy.sh` auto-selects the first available/connected device).
+
+### 2. Run in Xcode or deploy from the CLI
+
+- **Xcode**: Open `<tool>/<App>.xcodeproj` (for example `notepad/Notepad.xcodeproj`), select your device or Simulator, and press **Run**.
+- **CLI tests (iOS Simulator)**:
+  ```bash
+  scripts/test.sh           # run tests for all tools
+  scripts/test.sh notepad   # run tests for one tool
+  ```
+- **CLI deploy (USB, LAN, or Tailscale)**:
+  ```bash
+  scripts/deploy.sh notepad
+  scripts/deploy.sh notepad --no-build
+  DEVICE=<coredevice-uuid> scripts/deploy.sh notepad
+  ```
+
+## Adding a New Tool
+
+1. Create `<tool>/` with `App/`, `Tests/`, `app.env`, `README.md`, and `tools/make_project.py`.
+2. Point the Xcode project's build configurations at `../Config.xcconfig` and set `PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).<AppName>"`.
+3. Add a 3-line `<tool>/app.env`:
+   ```bash
+   PROJECT="MyTool.xcodeproj"
+   SCHEME="MyTool"
+   BUNDLE_SUFFIX="MyTool"
+   ```
+4. Add a row to the table above. `scripts/test.sh <tool>` and `scripts/deploy.sh <tool>` work automatically.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

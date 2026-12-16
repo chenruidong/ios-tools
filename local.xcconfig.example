@@ -1,0 +1,5 @@
+// Copy to local.xcconfig (gitignored) and fill in your Apple Developer Team ID
+// and preferred reverse-DNS bundle identifier prefix.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+BUNDLE_ID_PREFIX = com.example

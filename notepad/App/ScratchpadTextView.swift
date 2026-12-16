@@ -5,6 +5,7 @@ struct ScratchpadTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
     @Binding var selectedRange: NSRange
+    var bottomInset: CGFloat = 24
     var pendingSelection: NSRange?
     var onPendingSelectionApplied: () -> Void
     var onUserTyped: () -> Void
@@ -27,7 +28,7 @@ struct ScratchpadTextView: UIViewRepresentable {
         textView.autocapitalizationType = .sentences
         textView.smartDashesType = .default
         textView.smartQuotesType = .default
-        textView.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
+        textView.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: bottomInset, right: 16)
         textView.textContainer.lineFragmentPadding = 0
         textView.accessibilityIdentifier = "scratchpadEditor"
         textView.text = text
@@ -36,6 +37,11 @@ struct ScratchpadTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.parent = self
+
+        let desiredInsets = UIEdgeInsets(top: 16, left: 16, bottom: bottomInset, right: 16)
+        if textView.textContainerInset != desiredInsets {
+            textView.textContainerInset = desiredInsets
+        }
 
         if textView.text != text {
             context.coordinator.isProgrammaticUpdate = true

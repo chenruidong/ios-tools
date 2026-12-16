@@ -3,6 +3,8 @@ import UIKit
 
 struct ContentView: View {
     @ObservedObject var store: ScratchpadStore
+    var openListOnLaunch: Bool = false
+    var previewStackFanOnLaunch: Bool = false
 
     @State private var isFocused = false
     @State private var selectedRange = NSRange(location: 0, length: 0)
@@ -11,6 +13,7 @@ struct ContentView: View {
     @State private var showUndoInToast = false
     @State private var justCopied = false
     @State private var toastTask: Task<Void, Never>?
+    @State private var showingNoteList = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,20 +23,23 @@ struct ContentView: View {
         }
         .background(Color(.systemBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 8) {
-                if let toastMessage {
-                    toastBanner(message: toastMessage, showUndo: showUndoInToast)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                actionToolbar
+            actionToolbar
+        }
+        .sheet(isPresented: $showingNoteList) {
+            NoteListSheet(store: store)
+        }
+        .onAppear {
+            if openListOnLaunch && store.hasMultipleNotes {
+                showingNoteList = true
             }
         }
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
         .animation(.easeInOut(duration: 0.2), value: store.canUndo)
+        .animation(.easeInOut(duration: 0.2), value: store.hasMultipleNotes)
     }
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text("Notepad")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -65,11 +71,21 @@ struct ContentView: View {
                     Image(systemName: "keyboard.chevron.compact.down")
                         .font(.body.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(minWidth: 30, minHeight: 30)
                 }
                 .accessibilityLabel("Dismiss keyboard")
                 .accessibilityIdentifier("dismissKeyboardButton")
             }
+
+            Button {
+                performNewNote()
+            } label: {
+                Label("New", systemImage: "plus")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("newNoteButton")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -81,6 +97,7 @@ struct ContentView: View {
                 text: $store.text,
                 isFocused: $isFocused,
                 selectedRange: $selectedRange,
+                bottomInset: store.hasMultipleNotes ? 76 : 24,
                 pendingSelection: pendingSelection,
                 onPendingSelectionApplied: {
                     pendingSelection = nil
@@ -102,6 +119,32 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if let toastMessage {
+                toastBanner(message: toastMessage, showUndo: showUndoInToast)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if store.hasMultipleNotes {
+                FloatingNotesStack(
+                    notes: store.notes,
+                    activeNoteID: store.activeNoteID,
+                    previewFanInitially: previewStackFanOnLaunch,
+                    onSelectNote: { id in
+                        selectNote(id: id)
+                    },
+                    onOpenFullList: {
+                        isFocused = false
+                        showingNoteList = true
+                    }
+                )
+                .padding(.trailing, 18)
+                .padding(.bottom, 14)
+                .transition(.scale(scale: 0.7).combined(with: .opacity))
+            }
+        }
     }
 
     private var actionToolbar: some View {
@@ -180,6 +223,20 @@ struct ContentView: View {
     private var characterCountLabel: String {
         let count = store.text.count
         return count == 1 ? "1 char" : "\(count) chars"
+    }
+
+    private func performNewNote() {
+        store.createNewNote()
+        pendingSelection = NSRange(location: 0, length: 0)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        showToast("New note", showUndo: false, duration: 1.6)
+    }
+
+    private func selectNote(id: UUID) {
+        guard id != store.activeNoteID else { return }
+        store.selectNote(id: id)
+        let end = (store.text as NSString).length
+        pendingSelection = NSRange(location: end, length: 0)
     }
 
     private func performPaste(_ pasted: String) {

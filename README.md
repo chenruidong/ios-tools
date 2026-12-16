@@ -6,7 +6,7 @@ A collection of small, single-purpose iOS apps I build for personal use. Each to
 
 | Directory | App | Description |
 | --- | --- | --- |
-| [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving scratchpad with one-tap **Paste** (no long-press or paste permission prompt), **Copy All**, and **Clear** with instant Undo. |
+| [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving scratchpad with one-tap **Paste** (no long-press or paste permission prompt), **Copy All**, **Clear** with Undo, and an optional macOS-stack-style multi-note switcher when you create more than one note. |
 
 ## Quick Start
 

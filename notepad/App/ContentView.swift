@@ -6,6 +6,8 @@ struct ContentView: View {
     var openListOnLaunch: Bool = false
     var previewStackFanOnLaunch: Bool = false
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var isFocused = false
     @State private var selectedRange = NSRange(location: 0, length: 0)
     @State private var pendingSelection: NSRange?
@@ -15,17 +17,50 @@ struct ContentView: View {
     @State private var toastTask: Task<Void, Never>?
     @State private var showingNoteList = false
 
+    private var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
+    private var compactSheetBinding: Binding<Bool> {
+        Binding(
+            get: { !isRegularWidth && showingNoteList },
+            set: { showingNoteList = $0 }
+        )
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            editorArea
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                headerBar
+                Divider()
+                editorArea
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                actionToolbar
+            }
+
+            if isRegularWidth && showingNoteList && store.hasMultipleNotes {
+                Divider()
+                NoteListSidebar(
+                    store: store,
+                    onSelectNote: { id in
+                        selectNote(id: id)
+                    },
+                    onNewNote: {
+                        performNewNote()
+                    },
+                    onClose: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            showingNoteList = false
+                        }
+                    }
+                )
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
         .background(Color(.systemBackground))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            actionToolbar
-        }
-        .sheet(isPresented: $showingNoteList) {
+        .sheet(isPresented: compactSheetBinding) {
             NoteListSheet(store: store)
         }
         .onAppear {
@@ -40,9 +75,15 @@ struct ContentView: View {
                 applyActionFocus()
             }
         }
+        .onChange(of: store.hasMultipleNotes) { _, hasMultiple in
+            if !hasMultiple && showingNoteList {
+                showingNoteList = false
+            }
+        }
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
         .animation(.easeInOut(duration: 0.2), value: store.canUndo)
         .animation(.easeInOut(duration: 0.2), value: store.hasMultipleNotes)
+        .animation(.spring(response: 0.28, dampingFraction: 0.88), value: showingNoteList)
     }
 
     private var headerBar: some View {
@@ -92,19 +133,22 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .keyboardShortcut("n", modifiers: .command)
             .accessibilityIdentifier("newNoteButton")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, isRegularWidth ? 24 : 16)
         .padding(.vertical, 10)
     }
 
     private var editorArea: some View {
-        ZStack(alignment: .topLeading) {
+        let horizontalInset: CGFloat = isRegularWidth ? 24 : 16
+        return ZStack(alignment: .topLeading) {
             ScratchpadTextView(
                 text: $store.text,
                 isFocused: $isFocused,
                 selectedRange: $selectedRange,
-                bottomInset: store.hasMultipleNotes ? 76 : 24,
+                horizontalInset: horizontalInset,
+                bottomInset: (!isRegularWidth && store.hasMultipleNotes) ? 76 : 24,
                 pendingSelection: pendingSelection,
                 onPendingSelectionApplied: {
                     pendingSelection = nil
@@ -120,7 +164,7 @@ struct ContentView: View {
                 Text("Type or paste anything…")
                     .font(.body)
                     .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, horizontalInset)
                     .padding(.top, 16)
                     .allowsHitTesting(false)
             }
@@ -134,7 +178,7 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if store.hasMultipleNotes {
+            if !isRegularWidth && store.hasMultipleNotes {
                 FloatingNotesStack(
                     notes: store.notes,
                     activeNoteID: store.activeNoteID,
@@ -196,10 +240,55 @@ struct ContentView: View {
                 .controlSize(.regular)
                 .disabled(store.text.isEmpty)
                 .accessibilityIdentifier("clearButton")
+
+                if isRegularWidth && store.hasMultipleNotes {
+                    iPadNotesListButton
+                }
             }
-            .padding(.horizontal, 14)
+            .frame(maxWidth: isRegularWidth ? 720 : .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, isRegularWidth ? 20 : 14)
             .padding(.vertical, 10)
             .background(.bar)
+        }
+    }
+
+    @ViewBuilder
+    private var iPadNotesListButton: some View {
+        let label = Label("Notes (\(store.notes.count))", systemImage: "sidebar.right")
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 24)
+
+        if showingNoteList {
+            Button {
+                toggleNoteList()
+            } label: {
+                label
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(.accentColor)
+            .controlSize(.regular)
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .accessibilityIdentifier("ipadNotesListButton")
+        } else {
+            Button {
+                toggleNoteList()
+            } label: {
+                label
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.regular)
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .accessibilityIdentifier("ipadNotesListButton")
+        }
+    }
+
+    private func toggleNoteList() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            showingNoteList.toggle()
         }
     }
 
@@ -240,7 +329,9 @@ struct ContentView: View {
     }
 
     private func applyActionFocus() {
-        showingNoteList = false
+        if !isRegularWidth {
+            showingNoteList = false
+        }
         pendingSelection = NSRange(location: 0, length: 0)
         isFocused = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()

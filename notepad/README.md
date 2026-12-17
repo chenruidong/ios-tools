@@ -8,9 +8,10 @@ A dead-simple single-page iOS scratchpad for quickly saving, pasting, and copyin
 - **One-tap Paste** — uses SwiftUI's native `PasteButton`, avoiding long-pressing and iOS's "Allow Paste" permission prompt. Inserts at the cursor when editing, or appends on a new line when unfocused.
 - **Copy All** — copies the entire active note to the clipboard with haptic and visual feedback.
 - **Clear (with Undo)** — clears the current note immediately in one tap, paired with a quick Undo button/toast to recover accidental taps.
-- **Optional multi-note stack (`New`)** — stays a single-note scratchpad by default with zero list UI. Tap **New** to create additional notes; when more than one note exists, a floating stack button appears above **Clear**:
-  - **Hold & swipe up/down** to scrub through notes like the macOS Dock Downloads stack and switch on release.
-  - **Tap** to open the full list of notes (titled by the first line of each note, with swipe-to-delete); tap any note to jump straight back to it.
+- **Optional multi-note switcher (`New`)** — stays a single-note scratchpad by default with zero list UI. Tap **New** (or `⌘N`) to create additional notes; when more than one note exists:
+  - **iPhone (compact width)**: a floating stack button appears above **Clear** — **hold & swipe up/down** to scrub through notes like the macOS Dock Downloads stack, or **tap** for the full list.
+  - **iPad (regular width)**: a first-class **Notes** button sits in the bottom toolbar directly to the right of **Clear** and toggles a right-side notes sidebar beside the live editor (no full-screen overlay).
+  - Titles are always derived from the first line of each note, with swipe-to-delete in the list.
 - **iPhone Action Button support** — press the hardware Action Button to jump straight into a fresh blank note with the keyboard ready:
   - **Direct Control (iOS 18+)**: **Settings → Action Button → Controls → Choose a Control → Notepad → New Note** (also available in Control Center and Lock Screen).
   - **Shortcut**: **Settings → Action Button → Shortcut → Notepad → New Note** (also works with Siri and the Shortcuts app).

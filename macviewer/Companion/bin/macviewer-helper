@@ -10,7 +10,7 @@
 #   macviewer-helper uninstall      # stop LaunchAgent, unpublish Tailscale Serve, remove app bundle
 set -euo pipefail
 
-HELPER_VERSION="1.4.1"
+HELPER_VERSION="1.4.2"
 PORT="${PORT:-8848}"
 PLIST_LABEL="local.macviewer-companion"
 INSTALL_DIR="$HOME/Library/Application Support/MacViewerCompanion"
@@ -114,15 +114,22 @@ resolve_bundle_id() {
 }
 
 install_app_and_service() {
-  local src_bin bundle_id sign_identity
+  local src_bin bundle_id sign_identity current_ver needs_install
   src_bin="$(resolve_source_binary)"
   bundle_id="$(resolve_bundle_id)"
 
   mkdir -p "$APP_BUNDLE/Contents/MacOS" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-  cp "$src_bin" "$BIN_DEST"
-  chmod +x "$BIN_DEST"
+  current_ver="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
+  needs_install="yes"
+  if [ -x "$BIN_DEST" ] && [ "$current_ver" = "$HELPER_VERSION" ] && cmp -s "$src_bin" "$BIN_DEST"; then
+    needs_install="no"
+  fi
 
-  cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+  if [ "$needs_install" = "yes" ]; then
+    cp "$src_bin" "$BIN_DEST"
+    chmod +x "$BIN_DEST"
+
+    cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -131,20 +138,21 @@ install_app_and_service() {
   <key>CFBundleIdentifier</key><string>${bundle_id}</string>
   <key>CFBundleName</key><string>MacViewerCompanion</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>${HELPER_VERSION}</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
 EOF
 
-  sign_identity="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
-  if [ -n "$sign_identity" ]; then
-    echo "Signing MacViewerCompanion.app with ${sign_identity}…"
-    codesign --force --deep --sign "$sign_identity" --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || \
+    sign_identity="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
+    if [ -n "$sign_identity" ]; then
+      echo "Signing MacViewerCompanion.app with ${sign_identity}…"
+      codesign --force --deep --sign "$sign_identity" --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || \
+        codesign --force --deep --sign - --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || true
+    else
       codesign --force --deep --sign - --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || true
-  else
-    codesign --force --deep --sign - --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || true
+    fi
   fi
 
   cat > "$PLIST_PATH" <<EOF
@@ -250,6 +258,18 @@ is_service_ax_trusted() {
 }
 
 prompt_accessibility_and_wait() {
+  local bundle_id
+  bundle_id="$(resolve_bundle_id)"
+
+  # When ad-hoc signed (no Apple Development cert in Keychain), macOS TCC pins trust
+  # to the previous binary's cdhash and leaves a stale "ON" toggle after upgrades.
+  # Clear any stale entry before prompting so the new version registers cleanly.
+  if codesign -dvv "$APP_BUNDLE" 2>&1 | grep -q "Signature=adhoc"; then
+    tccutil reset Accessibility "$bundle_id" >/dev/null 2>&1 || true
+    echo ""
+    echo "Cleared stale ad-hoc Accessibility entry (${bundle_id}) so macOS binds this version cleanly."
+  fi
+
   # Launch via LaunchServices (`open -n -a`) so macOS TCC attributes the permission prompt
   # to MacViewerCompanion.app itself rather than the calling Terminal/shell parent process.
   open -n -a "$APP_BUNDLE" --args --setup-accessibility 2>/dev/null || true

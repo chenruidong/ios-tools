@@ -32,7 +32,7 @@ final class MacWindowBridge {
         let trusted = AXIsProcessTrusted()
         return CompanionStatus(
             ok: true,
-            version: "1.2.0",
+            version: "1.4.2",
             sessionID: sessionID,
             hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
             screenLocked: isScreenLocked(),

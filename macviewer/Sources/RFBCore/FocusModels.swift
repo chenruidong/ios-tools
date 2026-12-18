@@ -1,0 +1,534 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - Companion Wire Models (shared between iOS app and optional Mac companion)
+
+public struct CompanionCapabilities: Codable, Equatable, Sendable {
+    public let accessibilityTrusted: Bool
+    public let supportsWindowFocus: Bool
+    public let supportsTextExtraction: Bool
+
+    public init(
+        accessibilityTrusted: Bool,
+        supportsWindowFocus: Bool,
+        supportsTextExtraction: Bool
+    ) {
+        self.accessibilityTrusted = accessibilityTrusted
+        self.supportsWindowFocus = supportsWindowFocus
+        self.supportsTextExtraction = supportsTextExtraction
+    }
+}
+
+public struct CompanionStatus: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let version: String
+    public let sessionID: String
+    public let hostName: String
+    public let capabilities: CompanionCapabilities
+
+    public init(
+        ok: Bool = true,
+        version: String,
+        sessionID: String,
+        hostName: String,
+        capabilities: CompanionCapabilities
+    ) {
+        self.ok = ok
+        self.version = version
+        self.sessionID = sessionID
+        self.hostName = hostName
+        self.capabilities = capabilities
+    }
+}
+
+public struct DesktopDisplayInfo: Codable, Equatable, Sendable {
+    public let id: UInt32
+    public let bounds: CGRect
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    public let isMain: Bool
+
+    public init(id: UInt32, bounds: CGRect, pixelWidth: Int, pixelHeight: Int, isMain: Bool) {
+        self.id = id
+        self.bounds = bounds
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.isMain = isMain
+    }
+}
+
+public struct RemoteWindowInfo: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: UInt32 // CGWindowID
+    public let pid: Int32
+    public let bundleID: String?
+    public let appName: String
+    public let title: String
+    public let bounds: CGRect // macOS global screen points (top-left origin of main display)
+    public let zIndex: Int
+    public let isFocused: Bool
+    public let canRaise: Bool
+
+    public init(
+        id: UInt32,
+        pid: Int32,
+        bundleID: String?,
+        appName: String,
+        title: String,
+        bounds: CGRect,
+        zIndex: Int,
+        isFocused: Bool,
+        canRaise: Bool = true
+    ) {
+        self.id = id
+        self.pid = pid
+        self.bundleID = bundleID
+        self.appName = appName
+        self.title = title
+        self.bounds = bounds
+        self.zIndex = zIndex
+        self.isFocused = isFocused
+        self.canRaise = canRaise
+    }
+
+    public var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? appName : trimmed
+    }
+
+    public var prefersCodeReader: Bool {
+        ReaderPresentationKind.infer(appName: appName, bundleID: bundleID, text: "") == .code
+    }
+}
+
+public struct DesktopSnapshot: Codable, Equatable, Sendable {
+    public let sessionID: String
+    public let revision: UInt64
+    public let displays: [DesktopDisplayInfo]
+    public let windows: [RemoteWindowInfo]
+    public let capabilities: CompanionCapabilities
+
+    public init(
+        sessionID: String,
+        revision: UInt64,
+        displays: [DesktopDisplayInfo],
+        windows: [RemoteWindowInfo],
+        capabilities: CompanionCapabilities
+    ) {
+        self.sessionID = sessionID
+        self.revision = revision
+        self.displays = displays
+        self.windows = windows
+        self.capabilities = capabilities
+    }
+}
+
+public struct FocusWindowResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let window: RemoteWindowInfo?
+    public let message: String?
+
+    public init(ok: Bool, window: RemoteWindowInfo?, message: String? = nil) {
+        self.ok = ok
+        self.window = window
+        self.message = message
+    }
+}
+
+public enum ReaderContentSource: String, Codable, Equatable, Sendable {
+    case accessibility
+    case visionOCR
+
+    public var badgeLabel: String {
+        switch self {
+        case .accessibility: return "Live AX"
+        case .visionOCR: return "Vision OCR"
+        }
+    }
+}
+
+public enum ReaderPresentationKind: String, Codable, Equatable, Sendable {
+    case document
+    case code
+
+    private static let codeBundlePrefixes = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92", // Cursor
+        "com.apple.dt.Xcode",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "com.github.wez.wezterm",
+        "com.jetbrains."
+    ]
+
+    private static let codeAppNames: Set<String> = [
+        "terminal", "iterm2", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm",
+        "code", "visual studio code", "cursor", "xcode", "zed", "windsurf"
+    ]
+
+    public static func infer(appName: String, bundleID: String?, text: String) -> ReaderPresentationKind {
+        if let bundleID {
+            for prefix in codeBundlePrefixes where bundleID.hasPrefix(prefix) {
+                return .code
+            }
+        }
+        if codeAppNames.contains(appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+            return .code
+        }
+        // Heuristic for OCR fallback without app metadata
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        guard lines.count >= 3 else { return .document }
+        var codeSignals = 0
+        for line in lines.prefix(24) {
+            let s = line.trimmingCharacters(in: .whitespaces)
+            if s.hasPrefix("$ ") || s.hasPrefix("% ") || s.hasPrefix("> ") ||
+                s.contains("func ") || s.contains("def ") || s.contains("import ") ||
+                s.contains("->") || s.contains("===") || s.contains("/{") ||
+                s.hasPrefix("at ") || s.contains("error:") || s.contains("warning:") {
+                codeSignals += 1
+            }
+        }
+        return codeSignals >= 2 ? .code : .document
+    }
+}
+
+public struct ReadWindowResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let windowID: UInt32?
+    public let appName: String
+    public let title: String
+    public let source: ReaderContentSource
+    public let kind: ReaderPresentationKind
+    public let text: String
+    public let truncated: Bool
+    public let capturedAt: Date
+    public let message: String?
+
+    public init(
+        ok: Bool,
+        windowID: UInt32?,
+        appName: String,
+        title: String,
+        source: ReaderContentSource,
+        kind: ReaderPresentationKind,
+        text: String,
+        truncated: Bool = false,
+        capturedAt: Date = Date(),
+        message: String? = nil
+    ) {
+        self.ok = ok
+        self.windowID = windowID
+        self.appName = appName
+        self.title = title
+        self.source = source
+        self.kind = kind
+        self.text = text
+        self.truncated = truncated
+        self.capturedAt = capturedAt
+        self.message = message
+    }
+}
+
+// MARK: - Coordinate Mapping (Mac Points <-> RFB Framebuffer Pixels)
+
+public enum DesktopCoordinateMap {
+    /// Maps a macOS global screen rectangle (points, top-left origin of main display)
+    /// into RFB framebuffer pixel coordinates.
+    public static func framebufferRect(
+        for windowBounds: CGRect,
+        displays: [DesktopDisplayInfo],
+        framebufferSize: CGSize
+    ) -> CGRect? {
+        guard framebufferSize.width > 0, framebufferSize.height > 0,
+              windowBounds.width > 0, windowBounds.height > 0 else { return nil }
+
+        // Determine unified desktop bounds in macOS points.
+        let desktopBounds: CGRect
+        if displays.isEmpty {
+            let backing = DisplayViewportMath.estimatedBackingScale(for: framebufferSize)
+            desktopBounds = CGRect(
+                x: 0,
+                y: 0,
+                width: framebufferSize.width / backing,
+                height: framebufferSize.height / backing
+            )
+        } else if displays.count == 1 {
+            desktopBounds = displays[0].bounds
+        } else {
+            // Check whether framebuffer matches the main display alone or the full union.
+            let unionBounds = displays.reduce(displays[0].bounds) { $0.union($1.bounds) }
+            if let main = displays.first(where: { $0.isMain }) ?? displays.first {
+                let mainAspect = main.bounds.width / max(1, main.bounds.height)
+                let unionAspect = unionBounds.width / max(1, unionBounds.height)
+                let fbAspect = framebufferSize.width / max(1, framebufferSize.height)
+                desktopBounds = abs(fbAspect - mainAspect) <= abs(fbAspect - unionAspect)
+                    ? main.bounds
+                    : unionBounds
+            } else {
+                desktopBounds = unionBounds
+            }
+        }
+
+        guard desktopBounds.width > 0, desktopBounds.height > 0 else { return nil }
+        let scaleX = framebufferSize.width / desktopBounds.width
+        let scaleY = framebufferSize.height / desktopBounds.height
+
+        let raw = CGRect(
+            x: (windowBounds.minX - desktopBounds.minX) * scaleX,
+            y: (windowBounds.minY - desktopBounds.minY) * scaleY,
+            width: windowBounds.width * scaleX,
+            height: windowBounds.height * scaleY
+        )
+
+        let fbBounds = CGRect(origin: .zero, size: framebufferSize)
+        let clamped = raw.intersection(fbBounds)
+        guard !clamped.isNull, clamped.width >= 16, clamped.height >= 16 else { return nil }
+        return clamped
+    }
+
+    /// Hit-tests which front-most companion window contains a framebuffer pixel tap point.
+    public static func hitTestWindow(
+        atFramebufferPoint point: CGPoint,
+        windows: [RemoteWindowInfo],
+        displays: [DesktopDisplayInfo],
+        framebufferSize: CGSize
+    ) -> RemoteWindowInfo? {
+        let sorted = windows.sorted { $0.zIndex < $1.zIndex }
+        for window in sorted {
+            if let rect = framebufferRect(for: window.bounds, displays: displays, framebufferSize: framebufferSize),
+               rect.contains(point) {
+                return window
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Window Framing Viewport Math
+
+public struct ViewportPlacement: Equatable, Sendable {
+    public let zoomScale: CGFloat
+    public let contentOffset: CGPoint
+
+    public init(zoomScale: CGFloat, contentOffset: CGPoint) {
+        self.zoomScale = zoomScale
+        self.contentOffset = contentOffset
+    }
+}
+
+public enum WindowViewportMath {
+    /// Computes an ideal zoom scale and scroll offset to frame `targetRect` (in framebuffer pixels)
+    /// cleanly inside `viewportSize`, prioritizing reading legibility while eliminating horizontal hunting.
+    public static func placement(
+        forTargetRect targetRect: CGRect,
+        remoteSize: CGSize,
+        viewportSize: CGSize,
+        bottomChromeInset: CGFloat = 0,
+        isCompactPhone: Bool = true
+    ) -> ViewportPlacement {
+        let fit = DisplayViewportMath.fitScale(remoteSize: remoteSize, viewportSize: viewportSize)
+        let maxScale = DisplayViewportMath.maxZoomScale(remoteSize: remoteSize, viewportSize: viewportSize)
+        let usableHeight = max(140, viewportSize.height - bottomChromeInset)
+
+        // Fit the window width cleanly across the phone screen (with tiny 4pt breathing margin),
+        // without exceeding readable max or zooming out past desktop fit.
+        let widthFitScale = max(40, viewportSize.width - 8) / max(1, targetRect.width)
+        let heightFitScale = max(80, usableHeight - 16) / max(1, targetRect.height)
+
+        let desiredScale: CGFloat
+        if isCompactPhone {
+            // Prefer width-fit so text lines span edge-to-edge cleanly on iPhone;
+            // if a window is very narrow/tall, don't zoom absurdly past largeText scale.
+            let largeCap = DisplayViewportMath.targetScale(
+                mode: .largeText,
+                remoteSize: remoteSize,
+                viewportSize: viewportSize,
+                isCompactPhone: true
+            )
+            desiredScale = min(max(widthFitScale, fit), max(largeCap, widthFitScale * 0.95))
+        } else {
+            desiredScale = min(widthFitScale, heightFitScale)
+        }
+
+        let zoom = max(fit, min(maxScale, desiredScale))
+
+        // Align top-left/center of target window cleanly inside the visible area above bottom chrome.
+        let scaledRemoteW = remoteSize.width * zoom
+        let scaledRemoteH = remoteSize.height * zoom
+        let targetCenterX = targetRect.midX * zoom
+        let targetTopY = targetRect.minY * zoom
+
+        let rawOffsetX: CGFloat
+        if targetRect.width * zoom <= viewportSize.width {
+            rawOffsetX = targetCenterX - viewportSize.width * 0.5
+        } else {
+            rawOffsetX = targetRect.minX * zoom
+        }
+
+        let rawOffsetY: CGFloat
+        if targetRect.height * zoom <= usableHeight {
+            rawOffsetY = targetRect.midY * zoom - usableHeight * 0.5
+        } else {
+            // Bias near top of window so title bar & leading content are immediately visible.
+            rawOffsetY = targetTopY - 8
+        }
+
+        let maxOffsetX = max(0, scaledRemoteW - viewportSize.width)
+        let maxOffsetY = max(0, scaledRemoteH - usableHeight)
+
+        return ViewportPlacement(
+            zoomScale: zoom,
+            contentOffset: CGPoint(
+                x: max(0, min(maxOffsetX, rawOffsetX)),
+                y: max(0, min(maxOffsetY, rawOffsetY))
+            )
+        )
+    }
+
+    /// Computes a smart crop rectangle around a tapped point when no companion window bounds are available.
+    public static func smartTapRegion(
+        around point: CGPoint,
+        remoteSize: CGSize
+    ) -> CGRect {
+        guard remoteSize.width > 0, remoteSize.height > 0 else { return .zero }
+        let backing = DisplayViewportMath.estimatedBackingScale(for: remoteSize)
+        // Roughly one desktop window column (~760x640 logical pt)
+        let cropW = min(remoteSize.width, 760 * backing)
+        let cropH = min(remoteSize.height, 640 * backing)
+        let x = max(0, min(remoteSize.width - cropW, point.x - cropW * 0.5))
+        let y = max(0, min(remoteSize.height - cropH, point.y - cropH * 0.45))
+        return CGRect(x: x, y: y, width: cropW, height: cropH)
+    }
+}
+
+// MARK: - OCR Text Block Reconstruction
+
+public struct RecognizedTextFragment: Equatable, Sendable {
+    public let text: String
+    /// Normalized bounding box in top-left origin coordinates (`0...1` for x, y, width, height).
+    public let normalizedRect: CGRect
+
+    public init(text: String, normalizedRect: CGRect) {
+        self.text = text
+        self.normalizedRect = normalizedRect
+    }
+}
+
+public enum TextBlockFormatter {
+    /// Reconstructs clean reading-order text from Vision OCR fragments (top-to-bottom, left-to-right).
+    public static func format(
+        fragments: [RecognizedTextFragment],
+        kind: ReaderPresentationKind
+    ) -> String {
+        let cleaned = fragments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !cleaned.isEmpty else { return "" }
+
+        // Group fragments into visual lines using vertical midpoint overlap.
+        let sortedByY = cleaned.sorted { lhs, rhs in
+            if abs(lhs.normalizedRect.midY - rhs.normalizedRect.midY) > 0.0001 {
+                return lhs.normalizedRect.midY < rhs.normalizedRect.midY
+            }
+            return lhs.normalizedRect.minX < rhs.normalizedRect.minX
+        }
+
+        var lines: [[RecognizedTextFragment]] = []
+        for frag in sortedByY {
+            if let lastIdx = lines.indices.last {
+                let refRect = lines[lastIdx][0].normalizedRect
+                let lineTolerance = max(0.008, min(refRect.height, frag.normalizedRect.height) * 0.6)
+                if abs(frag.normalizedRect.midY - refRect.midY) <= lineTolerance {
+                    lines[lastIdx].append(frag)
+                    continue
+                }
+            }
+            lines.append([frag])
+        }
+
+        var renderedLines: [(text: String, rect: CGRect)] = []
+        for line in lines {
+            let ordered = line.sorted { $0.normalizedRect.minX < $1.normalizedRect.minX }
+            var combined = ""
+            var unionRect = ordered[0].normalizedRect
+            for (idx, item) in ordered.enumerated() {
+                if idx > 0 {
+                    let prev = ordered[idx - 1].normalizedRect
+                    let gap = item.normalizedRect.minX - prev.maxX
+                    combined += (kind == .code && gap > 0.06) ? "  " : " "
+                }
+                combined += item.text.trimmingCharacters(in: .whitespaces)
+                unionRect = unionRect.union(item.normalizedRect)
+            }
+            renderedLines.append((combined, unionRect))
+        }
+
+        if kind == .code {
+            return renderedLines.map(\.text).joined(separator: "\n")
+        }
+
+        // Document mode: keep paragraph breaks when vertical gap exceeds ~1.5x average line height.
+        let avgHeight = renderedLines.map(\.rect.height).reduce(0, +) / CGFloat(max(1, renderedLines.count))
+        var paragraphs: [String] = []
+        var current = ""
+
+        for (idx, line) in renderedLines.enumerated() {
+            if idx == 0 {
+                current = line.text
+                continue
+            }
+            let prev = renderedLines[idx - 1]
+            let verticalGap = line.rect.minY - prev.rect.maxY
+            let startsList = line.text.hasPrefix("•") || line.text.hasPrefix("- ") || line.text.hasPrefix("* ")
+                || (line.text.first?.isNumber == true && line.text.dropFirst().hasPrefix(". "))
+            let isParagraphBreak = verticalGap > max(0.014, avgHeight * 0.9) || startsList
+
+            if isParagraphBreak {
+                paragraphs.append(current)
+                current = line.text
+            } else if current.hasSuffix("-") && !current.hasSuffix(" -") {
+                current = String(current.dropLast()) + line.text
+            } else {
+                current += " " + line.text
+            }
+        }
+        if !current.isEmpty {
+            paragraphs.append(current)
+        }
+        return paragraphs.joined(separator: "\n\n")
+    }
+}
+
+// MARK: - Companion Endpoint Resolution
+
+public enum CompanionEndpointResolver {
+    public static let defaultPort: UInt16 = 8848
+
+    /// Resolves the Companion HTTPS base URL for a Mac host profile.
+    /// Tailscale Serve TLS certificates require a `.ts.net` FQDN (never raw IP or bare short name).
+    public static func resolveBaseURL(
+        rfbHost: String,
+        companionHost: String,
+        companionPort: UInt16
+    ) -> URL? {
+        let explicit = companionHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty {
+            if explicit.hasPrefix("https://") || explicit.hasPrefix("http://") {
+                return URL(string: explicit.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+            }
+            return URL(string: "https://\(explicit):\(companionPort)")
+        }
+
+        let trimmedHost = rfbHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHost.isEmpty else { return nil }
+        // Auto-derive HTTPS companion URL when the user entered a Tailscale MagicDNS FQDN or localhost.
+        if trimmedHost.lowercased().hasSuffix(".ts.net") {
+            return URL(string: "https://\(trimmedHost):\(companionPort)")
+        }
+        if trimmedHost == "127.0.0.1" || trimmedHost.lowercased() == "localhost" {
+            return URL(string: "http://127.0.0.1:\(companionPort)")
+        }
+        return nil
+    }
+}

@@ -1,0 +1,943 @@
+import SwiftUI
+import UIKit
+
+enum ZoomCommand: Equatable {
+    case applyMode(DisplayScaleMode)
+    case frameRect(CGRect)
+    case zoomIn
+    case zoomOut
+}
+
+struct RemoteDesktopCanvasView: UIViewRepresentable {
+    let image: CGImage?
+    let frameSize: CGSize
+    let frameVersion: UInt64
+    let interactionMode: TouchInteractionMode
+    let displayScaleMode: DisplayScaleMode
+    let isTapToReadArmed: Bool
+    let bottomChromeInset: CGFloat
+    @Binding var isKeyboardVisible: Bool
+    let zoomCommand: ZoomCommand?
+    let zoomCommandToken: Int
+
+    let onTap: (CGPoint, Int) -> Void
+    let onTapToRead: (CGPoint) -> Void
+    let onRightClick: (CGPoint) -> Void
+    let onDragBegan: (CGPoint) -> Void
+    let onDragMoved: (CGPoint) -> Void
+    let onDragEnded: (CGPoint) -> Void
+    let onScroll: (CGPoint, Int, Int) -> Void
+    let onTextInput: (String, [UInt32]) -> Void
+    let onKeyTap: (UInt32, [UInt32]) -> Void
+    let onPasteClipboard: (String) -> Void
+    let onZoomPercentChanged: (Int) -> Void
+    let onVisibleRemoteRectChanged: (CGRect) -> Void
+
+    func makeUIView(context: Context) -> RemoteDesktopContainerView {
+        let view = RemoteDesktopContainerView()
+        view.onTap = onTap
+        view.onTapToRead = onTapToRead
+        view.onRightClick = onRightClick
+        view.onDragBegan = onDragBegan
+        view.onDragMoved = onDragMoved
+        view.onDragEnded = onDragEnded
+        view.onScroll = onScroll
+        view.onTextInput = onTextInput
+        view.onKeyTap = onKeyTap
+        view.onPasteClipboard = onPasteClipboard
+        view.onZoomPercentChanged = onZoomPercentChanged
+        view.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
+        view.preferredScaleMode = displayScaleMode
+        view.isTapToReadArmed = isTapToReadArmed
+        view.bottomChromeInset = bottomChromeInset
+        view.onKeyboardVisibilityChanged = { visible in
+            DispatchQueue.main.async {
+                if self.isKeyboardVisible != visible {
+                    self.isKeyboardVisible = visible
+                }
+            }
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: RemoteDesktopContainerView, context: Context) {
+        uiView.onTap = onTap
+        uiView.onTapToRead = onTapToRead
+        uiView.onRightClick = onRightClick
+        uiView.onDragBegan = onDragBegan
+        uiView.onDragMoved = onDragMoved
+        uiView.onDragEnded = onDragEnded
+        uiView.onScroll = onScroll
+        uiView.onTextInput = onTextInput
+        uiView.onKeyTap = onKeyTap
+        uiView.onPasteClipboard = onPasteClipboard
+        uiView.onZoomPercentChanged = onZoomPercentChanged
+        uiView.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
+        uiView.preferredScaleMode = displayScaleMode
+        uiView.isTapToReadArmed = isTapToReadArmed
+        uiView.bottomChromeInset = bottomChromeInset
+
+        uiView.updateFrame(image: image, size: frameSize, version: frameVersion)
+        uiView.setInteractionMode(interactionMode)
+        uiView.setKeyboardVisible(isKeyboardVisible)
+
+        if context.coordinator.lastZoomCommandToken != zoomCommandToken, let cmd = zoomCommand {
+            context.coordinator.lastZoomCommandToken = zoomCommandToken
+            switch cmd {
+            case .applyMode(let mode):
+                uiView.applyScaleMode(mode, animated: true, recenter: true)
+            case .frameRect(let rect):
+                uiView.frameRemoteRect(rect, animated: true)
+            case .zoomIn:
+                uiView.stepZoom(factor: 1.25, animated: true)
+            case .zoomOut:
+                uiView.stepZoom(factor: 0.80, animated: true)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    final class Coordinator {
+        var lastZoomCommandToken: Int = 0
+    }
+}
+
+// MARK: - Container UIView (Scroll/Zoom + Gestures + Keyboard)
+
+final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    var onTap: ((CGPoint, Int) -> Void)?
+    var onTapToRead: ((CGPoint) -> Void)?
+    var onRightClick: ((CGPoint) -> Void)?
+    var onDragBegan: ((CGPoint) -> Void)?
+    var onDragMoved: ((CGPoint) -> Void)?
+    var onDragEnded: ((CGPoint) -> Void)?
+    var onScroll: ((CGPoint, Int, Int) -> Void)?
+    var onTextInput: ((String, [UInt32]) -> Void)?
+    var onKeyTap: ((UInt32, [UInt32]) -> Void)?
+    var onPasteClipboard: ((String) -> Void)?
+    var onKeyboardVisibilityChanged: ((Bool) -> Void)?
+    var onZoomPercentChanged: ((Int) -> Void)?
+    var onVisibleRemoteRectChanged: ((CGRect) -> Void)?
+    var preferredScaleMode: DisplayScaleMode = .readable
+    var isTapToReadArmed: Bool = false
+    var bottomChromeInset: CGFloat = 0
+
+    private let scrollView = UIScrollView()
+    private let screenView = UIView()
+    private let keyboardInputView = RFBKeyboardInputView()
+
+    private var remoteSize: CGSize = .zero
+    private var lastFrameVersion: UInt64 = 0
+    private var hasInitializedZoom = false
+    private var currentMode: TouchInteractionMode = .pan
+    private var keyboardBottomInset: CGFloat = 0
+    private var lastReportedZoomPercent: Int = -1
+    private var lastTappedRemotePoint: CGPoint?
+
+    // Rapid tap tracking for 0ms single-click + native double-click
+    private var lastTapTime: CFTimeInterval = 0
+    private var lastTapViewPoint: CGPoint = .zero
+
+    private lazy var singleTapRecognizer: UITapGestureRecognizer = {
+        let gr = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+        gr.numberOfTapsRequired = 1
+        gr.numberOfTouchesRequired = 1
+        gr.cancelsTouchesInView = false
+        gr.delegate = self
+        return gr
+    }()
+
+    private lazy var twoFingerTapRecognizer: UITapGestureRecognizer = {
+        let gr = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
+        gr.numberOfTapsRequired = 1
+        gr.numberOfTouchesRequired = 2
+        gr.delegate = self
+        return gr
+    }()
+
+    private lazy var twoFingerDoubleTapRecognizer: UITapGestureRecognizer = {
+        let gr = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerDoubleTap(_:)))
+        gr.numberOfTapsRequired = 2
+        gr.numberOfTouchesRequired = 2
+        gr.delegate = self
+        return gr
+    }()
+
+    private lazy var longPressRecognizer: UILongPressGestureRecognizer = {
+        let gr = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        gr.minimumPressDuration = 0.45
+        gr.allowableMovement = 12
+        gr.delegate = self
+        return gr
+    }()
+
+    private lazy var mouseDragRecognizer: UIPanGestureRecognizer = {
+        let gr = UIPanGestureRecognizer(target: self, action: #selector(handleMouseDrag(_:)))
+        gr.minimumNumberOfTouches = 1
+        gr.maximumNumberOfTouches = 1
+        gr.isEnabled = false
+        gr.delegate = self
+        return gr
+    }()
+
+    private lazy var twoFingerScrollRecognizer: UIPanGestureRecognizer = {
+        let gr = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
+        gr.minimumNumberOfTouches = 2
+        gr.maximumNumberOfTouches = 2
+        gr.delegate = self
+        return gr
+    }()
+
+    private var scrollAccumulatorY: CGFloat = 0
+    private var scrollAccumulatorX: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1)
+        setupScrollView()
+        setupKeyboardInput()
+        setupGestures()
+        observeKeyboard()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func setupScrollView() {
+        scrollView.frame = bounds
+        scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scrollView.delegate = self
+        scrollView.backgroundColor = .clear
+        scrollView.bounces = true
+        scrollView.bouncesZoom = true
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.decelerationRate = .fast
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.maximumZoomScale = 6.0
+        scrollView.minimumZoomScale = 0.1
+
+        screenView.backgroundColor = .black
+        screenView.layer.contentsGravity = .resize
+        screenView.layer.magnificationFilter = .linear
+        screenView.layer.minificationFilter = .trilinear
+        screenView.layer.allowsEdgeAntialiasing = false
+        scrollView.addSubview(screenView)
+
+        addSubview(scrollView)
+    }
+
+    private func setupKeyboardInput() {
+        keyboardInputView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        keyboardInputView.isHidden = true
+        keyboardInputView.onTextInput = { [weak self] text, mods in
+            self?.onTextInput?(text, mods)
+        }
+        keyboardInputView.onKeyTap = { [weak self] keysym, mods in
+            self?.onKeyTap?(keysym, mods)
+        }
+        keyboardInputView.onPasteClipboard = { [weak self] text in
+            self?.onPasteClipboard?(text)
+        }
+        keyboardInputView.onDismissRequested = { [weak self] in
+            self?.setKeyboardVisible(false)
+            self?.onKeyboardVisibilityChanged?(false)
+        }
+        addSubview(keyboardInputView)
+    }
+
+    private func setupGestures() {
+        scrollView.addGestureRecognizer(singleTapRecognizer)
+        scrollView.addGestureRecognizer(twoFingerTapRecognizer)
+        scrollView.addGestureRecognizer(twoFingerDoubleTapRecognizer)
+        scrollView.addGestureRecognizer(longPressRecognizer)
+        scrollView.addGestureRecognizer(mouseDragRecognizer)
+        scrollView.addGestureRecognizer(twoFingerScrollRecognizer)
+        twoFingerTapRecognizer.require(toFail: twoFingerDoubleTapRecognizer)
+        if let pinch = scrollView.pinchGestureRecognizer {
+            twoFingerScrollRecognizer.require(toFail: pinch)
+        }
+    }
+
+    private func observeKeyboard() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardFrameChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil
+        )
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+        updateZoomBounds(preserveCurrentZoom: hasInitializedZoom)
+        centerContent()
+    }
+
+    // MARK: - Public Updates
+
+    func updateFrame(image: CGImage?, size: CGSize, version: UInt64) {
+        let sizeChanged = size != remoteSize && size.width > 0 && size.height > 0
+        if sizeChanged {
+            remoteSize = size
+            screenView.transform = .identity
+            screenView.frame = CGRect(origin: .zero, size: size)
+            scrollView.contentSize = size
+            hasInitializedZoom = false
+            updateZoomBounds(preserveCurrentZoom: false)
+            centerContent()
+        }
+
+        if version != lastFrameVersion || sizeChanged {
+            lastFrameVersion = version
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            screenView.layer.contents = image
+            CATransaction.commit()
+        }
+    }
+
+    func setInteractionMode(_ mode: TouchInteractionMode) {
+        guard mode != currentMode else { return }
+        currentMode = mode
+        switch mode {
+        case .pan:
+            scrollView.isScrollEnabled = true
+            mouseDragRecognizer.isEnabled = false
+        case .mouseDrag:
+            scrollView.isScrollEnabled = false
+            mouseDragRecognizer.isEnabled = true
+        }
+    }
+
+    func setKeyboardVisible(_ visible: Bool) {
+        if visible {
+            if !keyboardInputView.isFirstResponder {
+                keyboardInputView.becomeFirstResponder()
+            }
+        } else {
+            if keyboardInputView.isFirstResponder {
+                keyboardInputView.resignFirstResponder()
+            }
+        }
+    }
+
+    func applyScaleMode(_ mode: DisplayScaleMode, animated: Bool, recenter: Bool) {
+        preferredScaleMode = mode
+        guard remoteSize.width > 0, remoteSize.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let vp = usableViewportSize()
+        let fit = DisplayViewportMath.fitScale(remoteSize: remoteSize, viewportSize: vp)
+        let maxScale = DisplayViewportMath.maxZoomScale(remoteSize: remoteSize, viewportSize: vp)
+        let target = DisplayViewportMath.targetScale(
+            mode: mode,
+            remoteSize: remoteSize,
+            viewportSize: vp,
+            isCompactPhone: UIDevice.current.userInterfaceIdiom == .phone
+        )
+
+        scrollView.minimumZoomScale = fit
+        scrollView.maximumZoomScale = maxScale
+
+        let apply = {
+            self.scrollView.zoomScale = target
+            self.centerContent()
+            if recenter && target > fit + 0.01 {
+                let offset = DisplayViewportMath.initialContentOffset(
+                    remoteSize: self.remoteSize,
+                    zoomScale: target,
+                    viewportSize: vp
+                )
+                self.scrollView.contentOffset = offset
+            }
+        }
+
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut], animations: apply)
+        } else {
+            apply()
+        }
+        reportZoomPercent()
+    }
+
+    func stepZoom(factor: CGFloat, animated: Bool) {
+        guard remoteSize.width > 0, remoteSize.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let clamped = max(scrollView.minimumZoomScale, min(scrollView.maximumZoomScale, scrollView.zoomScale * factor))
+        scrollView.setZoomScale(clamped, animated: animated)
+        centerContent()
+        reportZoomPercent()
+        reportVisibleRemoteRect()
+    }
+
+    /// Smoothly frames a specific Mac window rectangle cleanly on the iPhone/iPad screen.
+    func frameRemoteRect(_ targetRect: CGRect, animated: Bool) {
+        guard remoteSize.width > 0, remoteSize.height > 0,
+              bounds.width > 0, bounds.height > 0,
+              !targetRect.isNull, targetRect.width > 16, targetRect.height > 16 else { return }
+
+        let vp = usableViewportSize()
+        let placement = WindowViewportMath.placement(
+            forTargetRect: targetRect,
+            remoteSize: remoteSize,
+            viewportSize: vp,
+            bottomChromeInset: keyboardBottomInset > 0 ? 0 : bottomChromeInset,
+            isCompactPhone: UIDevice.current.userInterfaceIdiom == .phone
+        )
+
+        let apply = {
+            self.scrollView.zoomScale = placement.zoomScale
+            self.centerContent()
+            self.scrollView.contentOffset = placement.contentOffset
+        }
+        if animated {
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseInOut], animations: apply)
+        } else {
+            apply()
+        }
+        reportZoomPercent()
+        reportVisibleRemoteRect()
+    }
+
+    // MARK: - Zoom & Centering
+
+    private func usableViewportSize() -> CGSize {
+        CGSize(width: bounds.width, height: max(120, bounds.height - keyboardBottomInset))
+    }
+
+    private func updateZoomBounds(preserveCurrentZoom: Bool) {
+        guard remoteSize.width > 0, remoteSize.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let vp = usableViewportSize()
+        let oldMin = scrollView.minimumZoomScale
+        let wasAtFit = preserveCurrentZoom && abs(scrollView.zoomScale - oldMin) < 0.02
+
+        let fit = DisplayViewportMath.fitScale(remoteSize: remoteSize, viewportSize: vp)
+        let maxScale = DisplayViewportMath.maxZoomScale(remoteSize: remoteSize, viewportSize: vp)
+        scrollView.minimumZoomScale = fit
+        scrollView.maximumZoomScale = maxScale
+
+        if !preserveCurrentZoom {
+            let target = DisplayViewportMath.targetScale(
+                mode: preferredScaleMode,
+                remoteSize: remoteSize,
+                viewportSize: vp,
+                isCompactPhone: UIDevice.current.userInterfaceIdiom == .phone
+            )
+            scrollView.zoomScale = target
+            hasInitializedZoom = true
+            centerContent()
+            if target > fit + 0.01 {
+                scrollView.contentOffset = DisplayViewportMath.initialContentOffset(
+                    remoteSize: remoteSize,
+                    zoomScale: target,
+                    viewportSize: vp
+                )
+            }
+            reportZoomPercent()
+        } else if wasAtFit || scrollView.zoomScale < fit {
+            scrollView.zoomScale = fit
+            reportZoomPercent()
+        }
+    }
+
+    private func reportZoomPercent() {
+        guard remoteSize.width > 0 else { return }
+        let backing = DisplayViewportMath.estimatedBackingScale(for: remoteSize)
+        let pct = max(10, Int((scrollView.zoomScale * backing * 100.0).rounded()))
+        if pct != lastReportedZoomPercent {
+            lastReportedZoomPercent = pct
+            DispatchQueue.main.async { [weak self] in
+                self?.onZoomPercentChanged?(pct)
+            }
+        }
+    }
+
+    private func centerContent() {
+        let visibleHeight = max(120, scrollView.bounds.height - keyboardBottomInset)
+        let horizontalInset = max(0, (scrollView.bounds.width - scrollView.contentSize.width) * 0.5)
+        let verticalInset = max(0, (visibleHeight - scrollView.contentSize.height) * 0.5)
+        scrollView.contentInset = UIEdgeInsets(
+            top: verticalInset,
+            left: horizontalInset,
+            bottom: verticalInset + keyboardBottomInset,
+            right: horizontalInset
+        )
+    }
+
+    // MARK: - UIScrollViewDelegate
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        screenView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerContent()
+        reportZoomPercent()
+        reportVisibleRemoteRect()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        reportVisibleRemoteRect()
+    }
+
+    private func reportVisibleRemoteRect() {
+        guard remoteSize.width > 0, remoteSize.height > 0, scrollView.zoomScale > 0 else { return }
+        let visibleInScreen = scrollView.convert(scrollView.bounds, to: screenView)
+        let clamped = visibleInScreen.intersection(CGRect(origin: .zero, size: remoteSize))
+        guard !clamped.isNull else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onVisibleRemoteRectChanged?(clamped)
+        }
+    }
+
+    // MARK: - Coordinate Mapping & Feedback
+
+    private func remotePoint(for recognizer: UIGestureRecognizer) -> CGPoint? {
+        guard remoteSize.width > 0, remoteSize.height > 0 else { return nil }
+        let local = recognizer.location(in: screenView)
+        guard local.x >= -12, local.y >= -12,
+              local.x <= remoteSize.width + 12, local.y <= remoteSize.height + 12 else {
+            return nil
+        }
+        return CGPoint(
+            x: max(0, min(remoteSize.width - 1, local.x)),
+            y: max(0, min(remoteSize.height - 1, local.y))
+        )
+    }
+
+    private func showTapRipple(at viewPoint: CGPoint, color: UIColor = UIColor.systemBlue) {
+        let size: CGFloat = 28
+        let ring = UIView(frame: CGRect(x: viewPoint.x - size / 2, y: viewPoint.y - size / 2, width: size, height: size))
+        ring.layer.cornerRadius = size / 2
+        ring.layer.borderWidth = 2.0
+        ring.layer.borderColor = color.withAlphaComponent(0.9).cgColor
+        ring.backgroundColor = color.withAlphaComponent(0.18)
+        ring.isUserInteractionEnabled = false
+        ring.transform = CGAffineTransform(scaleX: 0.45, y: 0.45)
+        addSubview(ring)
+
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
+            ring.transform = CGAffineTransform(scaleX: 1.4, y: 1.4)
+            ring.alpha = 0
+        } completion: { _ in
+            ring.removeFromSuperview()
+        }
+    }
+
+    // MARK: - Gesture Actions
+
+    @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
+        guard let pt = remotePoint(for: gr) else { return }
+        let viewPt = gr.location(in: self)
+        lastTappedRemotePoint = pt
+
+        if isTapToReadArmed {
+            let feedback = UIImpactFeedbackGenerator(style: .light)
+            feedback.impactOccurred()
+            showTapRipple(at: viewPt, color: .systemCyan)
+            onTapToRead?(pt)
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        let dist = hypot(viewPt.x - lastTapViewPoint.x, viewPt.y - lastTapViewPoint.y)
+        let isRapidSecondTap = (now - lastTapTime) < 0.32 && dist < 28
+        lastTapTime = now
+        lastTapViewPoint = viewPt
+
+        showTapRipple(at: viewPt, color: isRapidSecondTap ? .systemTeal : .systemBlue)
+        // Send 1 click per physical tap so single-click has 0ms delay and rapid double-tap registers naturally on macOS.
+        onTap?(pt, 1)
+    }
+
+    @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
+        guard let pt = remotePoint(for: gr) else { return }
+        let feedback = UIImpactFeedbackGenerator(style: .light)
+        feedback.impactOccurred()
+        showTapRipple(at: gr.location(in: self), color: .systemOrange)
+        onRightClick?(pt)
+    }
+
+    @objc private func handleTwoFingerDoubleTap(_ gr: UITapGestureRecognizer) {
+        guard remoteSize.width > 0, remoteSize.height > 0 else { return }
+        let vp = usableViewportSize()
+        let fit = DisplayViewportMath.fitScale(remoteSize: remoteSize, viewportSize: vp)
+        let readable = DisplayViewportMath.targetScale(
+            mode: .readable,
+            remoteSize: remoteSize,
+            viewportSize: vp,
+            isCompactPhone: UIDevice.current.userInterfaceIdiom == .phone
+        )
+
+        if abs(scrollView.zoomScale - fit) < 0.04 {
+            // Zoom smoothly into the tapped region at Readable scale
+            let tapInScreen = gr.location(in: screenView)
+            let zoomRectW = vp.width / readable
+            let zoomRectH = vp.height / readable
+            let zoomRect = CGRect(
+                x: tapInScreen.x - zoomRectW * 0.5,
+                y: tapInScreen.y - zoomRectH * 0.5,
+                width: zoomRectW,
+                height: zoomRectH
+            )
+            scrollView.zoom(to: zoomRect, animated: true)
+        } else {
+            applyScaleMode(.fit, animated: true, recenter: false)
+        }
+    }
+
+    @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began, let pt = remotePoint(for: gr) else { return }
+        let feedback = UIImpactFeedbackGenerator(style: .medium)
+        feedback.impactOccurred()
+        showTapRipple(at: gr.location(in: self), color: .systemOrange)
+        onRightClick?(pt)
+    }
+
+    @objc private func handleMouseDrag(_ gr: UIPanGestureRecognizer) {
+        guard let pt = remotePoint(for: gr) else { return }
+        switch gr.state {
+        case .began:
+            onDragBegan?(pt)
+        case .changed:
+            onDragMoved?(pt)
+        case .ended, .cancelled, .failed:
+            onDragEnded?(pt)
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
+        guard let pt = remotePoint(for: gr) else { return }
+        switch gr.state {
+        case .began:
+            scrollAccumulatorY = 0
+            scrollAccumulatorX = 0
+        case .changed:
+            let translation = gr.translation(in: self)
+            gr.setTranslation(.zero, in: self)
+            scrollAccumulatorY += translation.y
+            scrollAccumulatorX += translation.x
+
+            let threshold: CGFloat = 18
+            var vSteps = 0
+            var hSteps = 0
+            while abs(scrollAccumulatorY) >= threshold {
+                vSteps += scrollAccumulatorY > 0 ? 1 : -1
+                scrollAccumulatorY += scrollAccumulatorY > 0 ? -threshold : threshold
+            }
+            while abs(scrollAccumulatorX) >= threshold {
+                hSteps += scrollAccumulatorX > 0 ? 1 : -1
+                scrollAccumulatorX += scrollAccumulatorX > 0 ? -threshold : threshold
+            }
+            if vSteps != 0 || hSteps != 0 {
+                onScroll?(pt, vSteps, hSteps)
+            }
+        default:
+            scrollAccumulatorY = 0
+            scrollAccumulatorX = 0
+        }
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer == twoFingerScrollRecognizer && otherGestureRecognizer == scrollView.pinchGestureRecognizer {
+            return false
+        }
+        return false
+    }
+
+    // MARK: - Keyboard Inset Handling
+
+    @objc private func handleKeyboardFrameChange(_ note: Notification) {
+        guard let userInfo = note.userInfo,
+              let endFrame = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let localEnd = convert(endFrame, from: nil)
+        let overlap = max(0, bounds.maxY - localEnd.minY)
+        keyboardBottomInset = overlap
+        UIView.animate(withDuration: 0.22) {
+            self.centerContent()
+            // Keep the last tapped remote text field visible above the keyboard on iPhone
+            if overlap > 80, let pt = self.lastTappedRemotePoint, self.remoteSize.width > 0 {
+                let visibleH = max(120, self.bounds.height - overlap)
+                let zoom = self.scrollView.zoomScale
+                let targetY = max(0, pt.y * zoom - visibleH * 0.45)
+                let maxY = max(0, self.scrollView.contentSize.height - visibleH)
+                var offset = self.scrollView.contentOffset
+                offset.y = min(maxY, targetY)
+                self.scrollView.contentOffset = offset
+            }
+        }
+    }
+
+    @objc private func handleKeyboardWillHide(_ note: Notification) {
+        keyboardBottomInset = 0
+        UIView.animate(withDuration: 0.22) {
+            self.centerContent()
+        }
+        onKeyboardVisibilityChanged?(false)
+    }
+}
+
+// MARK: - UIKeyInput Keyboard Bridge + macOS Modifier Bar
+
+final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
+    var onTextInput: ((String, [UInt32]) -> Void)?
+    var onKeyTap: ((UInt32, [UInt32]) -> Void)?
+    var onPasteClipboard: ((String) -> Void)?
+    var onDismissRequested: (() -> Void)?
+
+    private var activeModifiers: Set<UInt32> = []
+    private lazy var accessoryBar = RFBKeyboardAccessoryView()
+
+    // UITextInputTraits: keep raw input clean for macOS apps & terminals
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var keyboardAppearance: UIKeyboardAppearance = .dark
+    var returnKeyType: UIReturnKeyType = .default
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessoryBar.onKeyTap = { [weak self] keysym in
+            guard let self else { return }
+            let mods = self.consumeModifiers()
+            self.onKeyTap?(keysym, mods)
+        }
+        accessoryBar.onModifierToggle = { [weak self] mod in
+            guard let self else { return }
+            if self.activeModifiers.contains(mod) {
+                self.activeModifiers.remove(mod)
+            } else {
+                self.activeModifiers.insert(mod)
+            }
+            self.accessoryBar.updateActiveModifiers(self.activeModifiers)
+        }
+        accessoryBar.onPaste = { [weak self] in
+            if let text = UIPasteboard.general.string, !text.isEmpty {
+                self?.onPasteClipboard?(text)
+            }
+        }
+        accessoryBar.onDismiss = { [weak self] in
+            self?.onDismissRequested?()
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var inputAccessoryView: UIView? { accessoryBar }
+
+    var hasText: Bool { true }
+
+    func insertText(_ text: String) {
+        let mods = consumeModifiers()
+        onTextInput?(text, mods)
+    }
+
+    func deleteBackward() {
+        let mods = consumeModifiers()
+        onKeyTap?(RFBKeysym.backSpace, mods)
+    }
+
+    /// Supports iPad Magic Keyboard / Bluetooth hardware keyboards cleanly.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            guard let key = press.key else { continue }
+            var mods: [UInt32] = []
+            if key.modifierFlags.contains(.command) { mods.append(RFBKeysym.commandLeft) }
+            if key.modifierFlags.contains(.control) { mods.append(RFBKeysym.controlLeft) }
+            if key.modifierFlags.contains(.alternate) { mods.append(RFBKeysym.optionLeft) }
+
+            switch key.keyCode {
+            case .keyboardEscape:
+                onKeyTap?(RFBKeysym.escape, mods); handled = true
+            case .keyboardTab:
+                onKeyTap?(RFBKeysym.tab, mods); handled = true
+            case .keyboardReturnOrEnter, .keypadEnter:
+                onKeyTap?(RFBKeysym.returnKey, mods); handled = true
+            case .keyboardDeleteOrBackspace:
+                onKeyTap?(RFBKeysym.backSpace, mods); handled = true
+            case .keyboardDeleteForward:
+                onKeyTap?(RFBKeysym.delete, mods); handled = true
+            case .keyboardLeftArrow:
+                onKeyTap?(RFBKeysym.left, mods); handled = true
+            case .keyboardRightArrow:
+                onKeyTap?(RFBKeysym.right, mods); handled = true
+            case .keyboardUpArrow:
+                onKeyTap?(RFBKeysym.up, mods); handled = true
+            case .keyboardDownArrow:
+                onKeyTap?(RFBKeysym.down, mods); handled = true
+            case .keyboardHome:
+                onKeyTap?(RFBKeysym.home, mods); handled = true
+            case .keyboardEnd:
+                onKeyTap?(RFBKeysym.end, mods); handled = true
+            case .keyboardPageUp:
+                onKeyTap?(RFBKeysym.pageUp, mods); handled = true
+            case .keyboardPageDown:
+                onKeyTap?(RFBKeysym.pageDown, mods); handled = true
+            default:
+                if !mods.isEmpty && !key.charactersIgnoringModifiers.isEmpty {
+                    onTextInput?(key.charactersIgnoringModifiers, mods)
+                    handled = true
+                }
+            }
+        }
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    private func consumeModifiers() -> [UInt32] {
+        guard !activeModifiers.isEmpty else { return [] }
+        let mods = Array(activeModifiers)
+        activeModifiers.removeAll()
+        accessoryBar.updateActiveModifiers(activeModifiers)
+        return mods
+    }
+}
+
+// MARK: - Compact macOS Accessory Bar above iOS/iPadOS Keyboard
+
+final class RFBKeyboardAccessoryView: UIView {
+    var onKeyTap: ((UInt32) -> Void)?
+    var onModifierToggle: ((UInt32) -> Void)?
+    var onPaste: (() -> Void)?
+    var onDismiss: (() -> Void)?
+
+    private var modifierButtons: [UInt32: UIButton] = [:]
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46))
+        autoresizingMask = [.flexibleWidth]
+        backgroundColor = UIColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 0.98)
+
+        let topBorder = UIView()
+        topBorder.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        topBorder.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(topBorder)
+
+        let scroll = UIScrollView()
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 6
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+
+        let dismissBtn = makeButton(title: nil, systemImage: "keyboard.chevron.compact.down", width: 42)
+        dismissBtn.addAction(UIAction { [weak self] _ in self?.onDismiss?() }, for: .touchUpInside)
+        dismissBtn.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(dismissBtn)
+
+        // Essential macOS keys
+        stack.addArrangedSubview(makeKeyButton(title: "Esc", keysym: RFBKeysym.escape))
+        stack.addArrangedSubview(makeKeyButton(title: "Tab", keysym: RFBKeysym.tab))
+        stack.addArrangedSubview(makeModButton(title: "⌘", modifier: RFBKeysym.commandLeft))
+        stack.addArrangedSubview(makeModButton(title: "⌃", modifier: RFBKeysym.controlLeft))
+        stack.addArrangedSubview(makeModButton(title: "⌥", modifier: RFBKeysym.optionLeft))
+        stack.addArrangedSubview(makeKeyButton(title: "←", keysym: RFBKeysym.left))
+        stack.addArrangedSubview(makeKeyButton(title: "↓", keysym: RFBKeysym.down))
+        stack.addArrangedSubview(makeKeyButton(title: "↑", keysym: RFBKeysym.up))
+        stack.addArrangedSubview(makeKeyButton(title: "→", keysym: RFBKeysym.right))
+
+        let pasteBtn = makeButton(title: "Paste", systemImage: nil, width: nil)
+        pasteBtn.addAction(UIAction { [weak self] _ in self?.onPaste?() }, for: .touchUpInside)
+        stack.addArrangedSubview(pasteBtn)
+
+        NSLayoutConstraint.activate([
+            topBorder.topAnchor.constraint(equalTo: topAnchor),
+            topBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topBorder.heightAnchor.constraint(equalToConstant: 0.5),
+
+            dismissBtn.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            dismissBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dismissBtn.heightAnchor.constraint(equalToConstant: 34),
+
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: dismissBtn.leadingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerYAnchor),
+            stack.heightAnchor.constraint(equalToConstant: 34)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateActiveModifiers(_ active: Set<UInt32>) {
+        for (mod, btn) in modifierButtons {
+            let isOn = active.contains(mod)
+            btn.backgroundColor = isOn ? UIColor.systemBlue : UIColor.white.withAlphaComponent(0.14)
+        }
+    }
+
+    private func makeKeyButton(title: String, keysym: UInt32) -> UIButton {
+        let btn = makeButton(title: title, systemImage: nil, width: nil)
+        btn.addAction(UIAction { [weak self] _ in self?.onKeyTap?(keysym) }, for: .touchUpInside)
+        return btn
+    }
+
+    private func makeModButton(title: String, modifier: UInt32) -> UIButton {
+        let btn = makeButton(title: title, systemImage: nil, width: 38)
+        btn.addAction(UIAction { [weak self] _ in self?.onModifierToggle?(modifier) }, for: .touchUpInside)
+        modifierButtons[modifier] = btn
+        return btn
+    }
+
+    private func makeButton(title: String?, systemImage: String?, width: CGFloat?) -> UIButton {
+        var config = UIButton.Configuration.plain()
+        config.baseForegroundColor = .white
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        if let title {
+            var attrs = AttributeContainer()
+            attrs.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+            config.attributedTitle = AttributedString(title, attributes: attrs)
+        }
+        if let systemImage {
+            config.image = UIImage(systemName: systemImage)
+        }
+        let btn = UIButton(configuration: config)
+        btn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        btn.layer.cornerRadius = 8
+        btn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        if let width {
+            btn.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        return btn
+    }
+}

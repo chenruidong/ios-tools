@@ -6,6 +6,7 @@ A collection of small, single-purpose iOS apps I build for personal use. Each to
 
 | Directory | App | Description |
 | --- | --- | --- |
+| [`macviewer/`](macviewer/) | **MacViewer** | Pure-Swift iPhone & iPad remote Mac client over Tailscale using built-in macOS Screen Sharing (RFB 3.889 / Apple Diffie-Hellman) with zero third-party dependencies. |
 | [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving iPhone & iPad scratchpad with one-tap **Paste** (no long-press or paste permission prompt), **Copy All**, **Clear** with Undo, an adaptive multi-note switcher (macOS-style floating stack on iPhone, bottom-bar button + right-side panel on iPad), and iPhone **Action Button** support (`New Note`). |
 
 ## Quick Start

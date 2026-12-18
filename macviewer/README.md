@@ -25,11 +25,13 @@ Minimal iOS & iPadOS remote Mac access app built in pure Swift (zero third-party
    - **Host**: your Mac's Tailscale MagicDNS FQDN (e.g. `macmini.tailxxxx.ts.net`) or Tailscale IP (`100.x.y.z`)
    - **Port**: `5900` (default)
    - **Username & Password**: your macOS account short name and password
-4. *(Optional — unlocks instant native iOS window cards + live Accessibility text reading, with zero Screen Recording permission)*:
+4. *(Recommended — unlocks instant native iOS window cards, live Accessibility text reading, and fast Direct PTY Terminal over Tailscale HTTPS)*:
    ```bash
-   macviewer/Companion/scripts/install.sh
+   brew install chenruidong/tap/macviewer-helper
+   macviewer-helper
    ```
-   Then enable **MacViewerCompanion** in **System Settings → Privacy & Security → Accessibility**.
+   Running `macviewer-helper` installs `MacViewerCompanion.app` + its LaunchAgent, publishes it privately on your tailnet (`tailscale serve`), automatically opens **System Settings → Privacy & Security → Accessibility** if permission isn't granted yet, waits until you flip the toggle, and prints the exact link to paste into MacViewer on iPhone.
+   *(Or from a local checkout: `macviewer/Companion/bin/macviewer-helper`)*
 
 ## Project Layout
 

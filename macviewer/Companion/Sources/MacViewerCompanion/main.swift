@@ -4,13 +4,20 @@ import Darwin
 import Foundation
 import RFBCore
 
+let companionVersion = "1.1.0"
 var port: UInt16 = CompanionEndpointResolver.defaultPort
 var promptAccessibility = false
+var checkAccessibilityOnly = false
+var setupAccessibilityOnly = false
+var waitTimeoutSeconds: Double = 180
 
 let args = CommandLine.arguments
 var i = 1
 while i < args.count {
     switch args[i] {
+    case "--version", "-v":
+        print("MacViewerCompanion \(companionVersion)")
+        exit(0)
     case "--port":
         if i + 1 < args.count, let parsed = UInt16(args[i + 1]) {
             port = parsed
@@ -18,10 +25,38 @@ while i < args.count {
         }
     case "--prompt-accessibility":
         promptAccessibility = true
+    case "--check-accessibility":
+        checkAccessibilityOnly = true
+    case "--setup-accessibility":
+        setupAccessibilityOnly = true
+    case "--timeout":
+        if i + 1 < args.count, let parsed = Double(args[i + 1]) {
+            waitTimeoutSeconds = max(5, min(600, parsed))
+            i += 1
+        }
     default:
         break
     }
     i += 1
+}
+
+if checkAccessibilityOnly {
+    let trusted = AXIsProcessTrusted()
+    print(trusted ? "true" : "false")
+    exit(trusted ? 0 : 1)
+}
+
+if setupAccessibilityOnly {
+    if !AXIsProcessTrusted() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+    }
+    if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+        NSWorkspace.shared.open(settingsURL)
+    }
+    // Give LaunchServices & tccd a moment to register the prompt before exiting
+    Thread.sleep(forTimeInterval: 0.6)
+    exit(AXIsProcessTrusted() ? 0 : 1)
 }
 
 if promptAccessibility {

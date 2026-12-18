@@ -1,0 +1,381 @@
+#!/bin/bash
+# macviewer-helper: One-step setup & management CLI for MacViewerCompanion on macOS.
+#
+#   macviewer-helper                # install/update app bundle, LaunchAgent, Tailscale Serve, open Accessibility settings, print iOS link
+#   macviewer-helper setup          # same as above (--no-prompt to skip opening Settings)
+#   macviewer-helper link           # print the Tailnet HTTPS link to paste in MacViewer iOS
+#   macviewer-helper status         # show live health, Accessibility, PTY, and Tailnet link
+#   macviewer-helper accessibility  # open System Settings -> Accessibility and wait for permission
+#   macviewer-helper restart        # restart the background LaunchAgent
+#   macviewer-helper uninstall      # stop LaunchAgent, unpublish Tailscale Serve, remove app bundle
+set -euo pipefail
+
+HELPER_VERSION="1.4.0"
+PORT="${PORT:-8848}"
+PLIST_LABEL="local.macviewer-companion"
+INSTALL_DIR="$HOME/Library/Application Support/MacViewerCompanion"
+APP_BUNDLE="$INSTALL_DIR/MacViewerCompanion.app"
+BIN_DEST="$APP_BUNDLE/Contents/MacOS/MacViewerCompanion"
+PLIST_PATH="$HOME/Library/LaunchAgents/${PLIST_LABEL}.plist"
+LOG_PATH="$HOME/Library/Logs/macviewer-companion.log"
+
+find_tailscale() {
+  if command -v tailscale >/dev/null 2>&1; then
+    command -v tailscale
+    return 0
+  fi
+  for candidate in \
+    /opt/homebrew/bin/tailscale \
+    /usr/local/bin/tailscale \
+    /Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+    if [ -x "$candidate" ]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+get_tailscale_dns_name() {
+  local ts_bin
+  ts_bin="$(find_tailscale)" || return 1
+  "$ts_bin" status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    dns = (d.get("Self") or {}).get("DNSName") or ""
+    dns = dns.strip().rstrip(".")
+    if dns:
+        print(dns)
+except Exception:
+    pass
+' 2>/dev/null || true
+}
+
+get_tailscale_ip() {
+  local ts_bin
+  ts_bin="$(find_tailscale)" || return 1
+  "$ts_bin" ip -4 2>/dev/null | head -n 1 || true
+}
+
+resolve_source_binary() {
+  if [ -n "${MACVIEWER_COMPANION_BIN:-}" ] && [ -x "${MACVIEWER_COMPANION_BIN}" ]; then
+    echo "${MACVIEWER_COMPANION_BIN}"
+    return 0
+  fi
+
+  local script_dir
+  script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+  # Homebrew libexec sibling
+  if [ -x "${script_dir}/MacViewerCompanion" ]; then
+    echo "${script_dir}/MacViewerCompanion"
+    return 0
+  fi
+
+  # Source checkout build
+  local companion_dir
+  companion_dir="$(cd "${script_dir}/.." && pwd)"
+  if [ -f "${companion_dir}/Package.swift" ]; then
+    echo "Building MacViewerCompanion (release)…" >&2
+    swift build --package-path "$companion_dir" -c release >&2
+    echo "${companion_dir}/.build/release/MacViewerCompanion"
+    return 0
+  fi
+
+  echo "Error: Could not find MacViewerCompanion binary. Reinstall via Homebrew or run from macviewer/Companion." >&2
+  return 1
+}
+
+resolve_bundle_id() {
+  # Preserve existing CFBundleIdentifier on upgrade so macOS TCC Accessibility trust stays intact.
+  if [ -f "$APP_BUNDLE/Contents/Info.plist" ]; then
+    local existing
+    existing="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
+    if [ -n "$existing" ]; then
+      echo "$existing"
+      return 0
+    fi
+  fi
+
+  # Fallback to ios-tools local.xcconfig prefix if running from a configured source tree.
+  local script_dir ios_tools_root prefix
+  script_dir="$(cd "$(dirname "$0")" && pwd)"
+  ios_tools_root="$(cd "${script_dir}/../../.." 2>/dev/null && pwd || true)"
+  if [ -n "$ios_tools_root" ] && [ -f "$ios_tools_root/local.xcconfig" ]; then
+    prefix="$(awk -F= '/^[[:space:]]*BUNDLE_ID_PREFIX[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' "$ios_tools_root/local.xcconfig")"
+    if [ -n "$prefix" ]; then
+      echo "${prefix}.MacViewerCompanion"
+      return 0
+    fi
+  fi
+
+  echo "com.macviewer.companion"
+}
+
+install_app_and_service() {
+  local src_bin bundle_id sign_identity
+  src_bin="$(resolve_source_binary)"
+  bundle_id="$(resolve_bundle_id)"
+
+  mkdir -p "$APP_BUNDLE/Contents/MacOS" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  cp "$src_bin" "$BIN_DEST"
+  chmod +x "$BIN_DEST"
+
+  cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>MacViewerCompanion</string>
+  <key>CFBundleIdentifier</key><string>${bundle_id}</string>
+  <key>CFBundleName</key><string>MacViewerCompanion</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+EOF
+
+  sign_identity="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
+  if [ -n "$sign_identity" ]; then
+    echo "Signing MacViewerCompanion.app with ${sign_identity}…"
+    codesign --force --deep --sign "$sign_identity" --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || \
+      codesign --force --deep --sign - --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || true
+  else
+    codesign --force --deep --sign - --identifier "$bundle_id" "$APP_BUNDLE" >/dev/null 2>&1 || true
+  fi
+
+  cat > "$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${PLIST_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${BIN_DEST}</string>
+    <string>--port</string>
+    <string>${PORT}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>StandardOutPath</key><string>${LOG_PATH}</string>
+  <key>StandardErrorPath</key><string>${LOG_PATH}</string>
+</dict>
+</plist>
+EOF
+
+  launchctl bootout "gui/$UID/${PLIST_LABEL}" 2>/dev/null || true
+  sleep 1
+  launchctl bootstrap "gui/$UID" "$PLIST_PATH"
+  sleep 1
+
+  echo "Checking loopback health on 127.0.0.1:${PORT}…"
+  curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null
+
+  local ts_bin
+  if ts_bin="$(find_tailscale)"; then
+    echo "Publishing privately on tailnet port ${PORT}…"
+    "$ts_bin" serve --bg --https="${PORT}" "http://127.0.0.1:${PORT}" || true
+  else
+    echo "Warning: Tailscale CLI not found. Install & sign in to Tailscale, then re-run 'macviewer-helper'."
+  fi
+}
+
+print_summary() {
+  local dns_name ts_ip status_json ax_ok pty_ok host_name link
+  dns_name="$(get_tailscale_dns_name)"
+  ts_ip="$(get_tailscale_ip)"
+  status_json="$(curl -fsS "http://127.0.0.1:${PORT}/v1/status" 2>/dev/null || echo '{}')"
+
+  ax_ok="$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if (d.get("capabilities") or {}).get("accessibilityTrusted") else "no")' 2>/dev/null || echo "no")"
+  pty_ok="$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if (d.get("capabilities") or {}).get("supportsPTY") else "no")' 2>/dev/null || echo "no")"
+  host_name="$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("hostName") or "")' 2>/dev/null || true)"
+  [ -z "$host_name" ] && host_name="$(scutil --get ComputerName 2>/dev/null || hostname)"
+
+  if [ -n "$dns_name" ]; then
+    link="https://${dns_name}:${PORT}"
+  else
+    link="http://127.0.0.1:${PORT} (connect Tailscale for HTTPS .ts.net link)"
+  fi
+
+  echo ""
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "  MacViewer Helper is READY on ${host_name}"
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if [ "$ax_ok" = "yes" ]; then
+    echo "  Accessibility : ✓ Granted (Apps list & Live Reader active)"
+  else
+    echo "  Accessibility : ⚠ Pending (run 'macviewer-helper accessibility')"
+  fi
+  if [ "$pty_ok" = "yes" ]; then
+    echo "  Direct PTY    : ✓ Ready (fast Terminal shortcut active)"
+  else
+    echo "  Direct PTY    : ⚠ Not detected"
+  fi
+  echo "  Tailnet Link  : ${link}"
+  echo ""
+  echo "  In MacViewer on iPhone (Add / Edit Mac):"
+  if [ -n "$dns_name" ]; then
+    echo "    Host / Address : ${dns_name}"
+    echo "    Companion Host : ${dns_name}  (or paste ${link})"
+  elif [ -n "$ts_ip" ]; then
+    echo "    Host / Address : ${ts_ip}"
+  else
+    echo "    Connect Tailscale on this Mac, then run: macviewer-helper link"
+  fi
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo ""
+}
+
+is_service_ax_trusted() {
+  local status_json
+  status_json="$(curl -fsS "http://127.0.0.1:${PORT}/v1/status" 2>/dev/null || echo '{}')"
+  local ax_ok
+  ax_ok="$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if (d.get("capabilities") or {}).get("accessibilityTrusted") else "no")' 2>/dev/null || echo "no")"
+  [ "$ax_ok" = "yes" ]
+}
+
+prompt_accessibility_and_wait() {
+  # Launch via LaunchServices (`open -n -a`) so macOS TCC attributes the permission prompt
+  # to MacViewerCompanion.app itself rather than the calling Terminal/shell parent process.
+  open -n -a "$APP_BUNDLE" --args --setup-accessibility 2>/dev/null || true
+  open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" 2>/dev/null || true
+
+  echo ""
+  echo "Opened System Settings -> Privacy & Security -> Accessibility."
+  echo "Toggle ON \"MacViewerCompanion\" (if not listed, click '+' and select:"
+  echo "  $APP_BUNDLE)"
+  echo "Waiting for Accessibility permission (Ctrl+C to skip)…"
+
+  local waited=0
+  local max_wait=180
+  while [ "$waited" -lt "$max_wait" ]; do
+    if is_service_ax_trusted; then
+      echo "✓ Accessibility granted!"
+      launchctl kickstart -k "gui/$UID/${PLIST_LABEL}" 2>/dev/null || true
+      sleep 1
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "Timed out waiting for Accessibility permission. Enable it anytime in System Settings -> Privacy & Security -> Accessibility."
+  return 0
+}
+
+cmd_setup() {
+  local no_prompt=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-prompt) no_prompt=true ;;
+      --port)
+        PORT="$2"
+        shift
+        ;;
+      *) ;;
+    esac
+    shift
+  done
+
+  install_app_and_service
+
+  if [ "$no_prompt" = false ]; then
+    if ! is_service_ax_trusted; then
+      prompt_accessibility_and_wait
+    fi
+  fi
+
+  print_summary
+}
+
+cmd_accessibility() {
+  if [ ! -x "$BIN_DEST" ]; then
+    install_app_and_service
+  fi
+  if is_service_ax_trusted; then
+    echo "✓ Accessibility is already granted for MacViewerCompanion."
+  else
+    prompt_accessibility_and_wait
+  fi
+  print_summary
+}
+
+cmd_link() {
+  local dns_name
+  dns_name="$(get_tailscale_dns_name)"
+  if [ -n "$dns_name" ]; then
+    echo "https://${dns_name}:${PORT}"
+  else
+    echo "Error: Tailscale DNSName not found. Make sure Tailscale is running and signed in." >&2
+    exit 1
+  fi
+}
+
+cmd_status() {
+  if ! curl -fsS "http://127.0.0.1:${PORT}/v1/status" >/dev/null 2>&1; then
+    echo "MacViewerCompanion is NOT running on 127.0.0.1:${PORT}. Run 'macviewer-helper' to set it up."
+    exit 1
+  fi
+  print_summary
+}
+
+cmd_restart() {
+  launchctl kickstart -k "gui/$UID/${PLIST_LABEL}"
+  sleep 1
+  cmd_status
+}
+
+cmd_uninstall() {
+  launchctl bootout "gui/$UID/${PLIST_LABEL}" 2>/dev/null || true
+  rm -f "$PLIST_PATH"
+  local ts_bin
+  if ts_bin="$(find_tailscale)"; then
+    "$ts_bin" serve --https="${PORT}" off 2>/dev/null || true
+  fi
+  rm -rf "$INSTALL_DIR"
+  echo "Uninstalled MacViewerCompanion LaunchAgent, Tailscale Serve rule, and app bundle."
+}
+
+cmd_help() {
+  cat <<EOF
+macviewer-helper ${HELPER_VERSION} — Companion setup for MacViewer iOS
+
+Usage:
+  macviewer-helper [setup] [--no-prompt] [--port 8848]
+      Install/update MacViewerCompanion.app + LaunchAgent + Tailscale Serve,
+      open System Settings -> Accessibility if needed, and print your iOS link.
+
+  macviewer-helper link           Print the https://<mac>.ts.net:8848 link for iPhone
+  macviewer-helper status         Check service health, Accessibility, PTY & link
+  macviewer-helper accessibility  Open System Settings -> Accessibility and wait
+  macviewer-helper restart        Restart the background companion service
+  macviewer-helper uninstall      Remove LaunchAgent, Tailscale Serve & app bundle
+  macviewer-helper --version      Print version
+EOF
+}
+
+CMD="${1:-setup}"
+if [ $# -gt 0 ]; then
+  shift
+fi
+
+case "$CMD" in
+  setup|open) cmd_setup "$@" ;;
+  link) cmd_link ;;
+  status) cmd_status ;;
+  accessibility|ax) cmd_accessibility ;;
+  restart) cmd_restart ;;
+  uninstall) cmd_uninstall ;;
+  --version|-v|version) echo "macviewer-helper ${HELPER_VERSION}" ;;
+  --help|-h|help) cmd_help ;;
+  --no-prompt) cmd_setup --no-prompt "$@" ;;
+  *)
+    echo "Unknown command: $CMD" >&2
+    cmd_help >&2
+    exit 1
+    ;;
+esac

@@ -7,15 +7,26 @@ public struct CompanionCapabilities: Codable, Equatable, Sendable {
     public let accessibilityTrusted: Bool
     public let supportsWindowFocus: Bool
     public let supportsTextExtraction: Bool
+    public let supportsPTY: Bool
 
     public init(
         accessibilityTrusted: Bool,
         supportsWindowFocus: Bool,
-        supportsTextExtraction: Bool
+        supportsTextExtraction: Bool,
+        supportsPTY: Bool = false
     ) {
         self.accessibilityTrusted = accessibilityTrusted
         self.supportsWindowFocus = supportsWindowFocus
         self.supportsTextExtraction = supportsTextExtraction
+        self.supportsPTY = supportsPTY
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accessibilityTrusted = try c.decode(Bool.self, forKey: .accessibilityTrusted)
+        supportsWindowFocus = try c.decode(Bool.self, forKey: .supportsWindowFocus)
+        supportsTextExtraction = try c.decode(Bool.self, forKey: .supportsTextExtraction)
+        supportsPTY = try c.decodeIfPresent(Bool.self, forKey: .supportsPTY) ?? false
     }
 }
 

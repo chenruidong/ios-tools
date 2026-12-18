@@ -12,6 +12,12 @@ enum CompanionProbeResult {
 /// (`100.x.y.z`) automatically discover `https://<name>.tailxxxx.ts.net:8848`.
 final class CompanionClient {
     private let session: URLSession
+    private let pollSession: URLSession
+    private let encoder: JSONEncoder = {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        return enc
+    }()
     private let decoder: JSONDecoder = {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
@@ -25,6 +31,13 @@ final class CompanionClient {
         cfg.timeoutIntervalForResource = 7.0
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
+
+        let pollCfg = URLSessionConfiguration.default
+        pollCfg.timeoutIntervalForRequest = 8.0
+        pollCfg.timeoutIntervalForResource = 12.0
+        pollCfg.waitsForConnectivity = false
+        self.pollSession = URLSession(configuration: pollCfg)
+
         iconCache.countLimit = 128
     }
 
@@ -131,6 +144,65 @@ final class CompanionClient {
         await post(url: baseURL.appendingPathComponent("v1/windows/\(id)/read"), as: ReadWindowResponse.self)
     }
 
+    // MARK: - Direct Companion PTY Shell Endpoints
+
+    func openPTY(baseURL: URL, request: PTYOpenRequest) async -> Result<PTYOpenResponse, Error> {
+        await postJSON(url: baseURL.appendingPathComponent("v1/pty/open"), body: request, as: PTYOpenResponse.self)
+    }
+
+    func pollPTY(baseURL: URL, sessionID: String, sinceSeq: Int, waitMs: Int = 2500) async -> Result<PTYPollResponse, Error> {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("v1/pty/\(sessionID)/poll"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [
+            URLQueryItem(name: "since", value: String(sinceSeq)),
+            URLQueryItem(name: "waitMs", value: String(waitMs))
+        ]
+        guard let url = comps?.url else {
+            return .failure(URLError(.badURL))
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 8.0
+        do {
+            let (data, resp) = try await pollSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return .failure(URLError(.badServerResponse))
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                return .failure(NSError(domain: "CompanionPTY", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]))
+            }
+            let decoded = try decoder.decode(PTYPollResponse.self, from: data)
+            return .success(decoded)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func sendPTYInput(baseURL: URL, sessionID: String, request: PTYInputRequest) async -> PTYActionResponse? {
+        if case .success(let resp) = await postJSON(
+            url: baseURL.appendingPathComponent("v1/pty/\(sessionID)/input"),
+            body: request,
+            as: PTYActionResponse.self
+        ) {
+            return resp
+        }
+        return nil
+    }
+
+    func resizePTY(baseURL: URL, sessionID: String, cols: Int, rows: Int) async -> PTYActionResponse? {
+        if case .success(let resp) = await postJSON(
+            url: baseURL.appendingPathComponent("v1/pty/\(sessionID)/resize"),
+            body: PTYResizeRequest(cols: cols, rows: rows),
+            as: PTYActionResponse.self
+        ) {
+            return resp
+        }
+        return nil
+    }
+
+    func closePTY(baseURL: URL, sessionID: String) async -> PTYActionResponse? {
+        await post(url: baseURL.appendingPathComponent("v1/pty/\(sessionID)/close"), as: PTYActionResponse.self)
+    }
+
     func fetchIcon(baseURL: URL, bundleID: String) async -> UIImage? {
         let cacheKey = "\(baseURL.absoluteString)|\(bundleID)" as NSString
         if let cached = iconCache.object(forKey: cacheKey) {
@@ -152,6 +224,28 @@ final class CompanionClient {
             return image
         } catch {
             return nil
+        }
+    }
+
+    private func postJSON<Body: Encodable, T: Decodable>(url: URL, body: Body, as type: T.Type) async -> Result<T, Error> {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4.5
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            req.httpBody = try encoder.encode(body)
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return .failure(URLError(.badServerResponse))
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                let msg = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+                return .failure(NSError(domain: "CompanionPTY", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(msg)"]))
+            }
+            let decoded = try decoder.decode(T.self, from: data)
+            return .success(decoded)
+        } catch {
+            return .failure(error)
         }
     }
 

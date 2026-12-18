@@ -7,6 +7,12 @@ private struct ActiveSession: Identifiable {
     let isDemoPreview: Bool
 }
 
+private struct ActiveDirectTerminal: Identifiable {
+    let id = UUID()
+    let host: MacHost
+    let isDemoPreview: Bool
+}
+
 struct HostListView: View {
     @ObservedObject var store: HostStore
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -16,13 +22,21 @@ struct HostListView: View {
     @State private var passwordPromptHost: MacHost?
     @State private var promptPassword: String = ""
     @State private var activeSession: ActiveSession?
+    @State private var activeDirectTerminal: ActiveDirectTerminal?
 
     let launchDemoSession: Bool
+    let launchDemoDirectTerminal: Bool
     let initialDemoSheet: String?
 
-    init(store: HostStore, launchDemoSession: Bool = false, initialDemoSheet: String? = nil) {
+    init(
+        store: HostStore,
+        launchDemoSession: Bool = false,
+        launchDemoDirectTerminal: Bool = false,
+        initialDemoSheet: String? = nil
+    ) {
         self.store = store
         self.launchDemoSession = launchDemoSession
+        self.launchDemoDirectTerminal = launchDemoDirectTerminal
         self.initialDemoSheet = initialDemoSheet
     }
 
@@ -106,8 +120,30 @@ struct HostListView: View {
                 activeSession = nil
             }
         }
+        .fullScreenCover(item: $activeDirectTerminal) { term in
+            DirectTerminalView(
+                host: term.host,
+                isDemoPreview: term.isDemoPreview,
+                onOpenDesktop: {
+                    let targetHost = term.host
+                    activeDirectTerminal = nil
+                    DispatchQueue.main.async {
+                        connectTapped(targetHost)
+                    }
+                },
+                onClose: {
+                    activeDirectTerminal = nil
+                }
+            )
+        }
+        .transaction { $0.animation = nil }
         .onAppear {
-            if launchDemoSession {
+            if launchDemoDirectTerminal {
+                store.loadDemoHostsIfNeeded()
+                if let first = store.hosts.first, activeDirectTerminal == nil {
+                    activeDirectTerminal = ActiveDirectTerminal(host: first, isDemoPreview: true)
+                }
+            } else if launchDemoSession {
                 store.loadDemoHostsIfNeeded()
                 if let first = store.hosts.first, activeSession == nil {
                     activeSession = ActiveSession(host: first, password: "", isDemoPreview: true)
@@ -119,83 +155,113 @@ struct HostListView: View {
     // MARK: - Host Card
 
     private func hostCard(_ host: MacHost) -> some View {
-        Button {
-            connectTapped(host)
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.14))
-                        .frame(width: 48, height: 48)
-                    Image(systemName: "desktopcomputer")
-                        .font(.title2.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
-                }
+        HStack(spacing: 12) {
+            Button {
+                connectTapped(host)
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "desktopcomputer")
+                            .font(.title2.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(host.name)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(host.name)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
 
-                    Text(host.displayAddress)
-                        .font(.subheadline.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        Text(host.displayAddress)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
 
-                    HStack(spacing: 10) {
-                        if !host.username.isEmpty {
-                            Label(host.username, systemImage: "person")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            if !host.username.isEmpty {
+                                Label(host.username, systemImage: "person")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let last = host.lastConnectedAt {
+                                Text(last, style: .relative)
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
-                        if let last = host.lastConnectedAt {
-                            Text(last, style: .relative)
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
                     }
-                }
 
-                Spacer()
-
-                Menu {
-                    Button {
-                        connectTapped(host)
-                    } label: {
-                        Label("Connect", systemImage: "play.fill")
-                    }
-                    Button {
-                        editingHost = host
-                    } label: {
-                        Label("Edit", systemImage: "pencil")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        store.delete(host)
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .padding(6)
+                    Spacer(minLength: 4)
                 }
+                .contentShape(Rectangle())
             }
-            .padding(16)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
-            )
+            .buttonStyle(.plain)
+
+            // Direct fast Companion PTY Terminal shortcut (bypasses RFB / Screen Sharing)
+            Button {
+                openDirectTerminal(host)
+            } label: {
+                Image(systemName: "terminal.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .frame(width: 40, height: 40)
+                    .background(Color(red: 0.08, green: 0.11, blue: 0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Color.green.opacity(0.32), lineWidth: 0.8)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open direct terminal on \(host.name)")
+
+            Menu {
+                Button {
+                    connectTapped(host)
+                } label: {
+                    Label("Connect Desktop", systemImage: "play.fill")
+                }
+                Button {
+                    openDirectTerminal(host)
+                } label: {
+                    Label("Open Terminal", systemImage: "terminal.fill")
+                }
+                Button {
+                    editingHost = host
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    store.delete(host)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75)
+        )
         .contextMenu {
             Button {
                 connectTapped(host)
             } label: {
-                Label("Connect", systemImage: "play.fill")
+                Label("Connect Desktop", systemImage: "play.fill")
+            }
+            Button {
+                openDirectTerminal(host)
+            } label: {
+                Label("Open Terminal", systemImage: "terminal.fill")
             }
             Button {
                 editingHost = host
@@ -302,5 +368,10 @@ struct HostListView: View {
     private func launchSession(host: MacHost, password: String) {
         store.markConnected(host)
         activeSession = ActiveSession(host: host, password: password, isDemoPreview: false)
+    }
+
+    private func openDirectTerminal(_ host: MacHost) {
+        store.markConnected(host)
+        activeDirectTerminal = ActiveDirectTerminal(host: host, isDemoPreview: false)
     }
 }

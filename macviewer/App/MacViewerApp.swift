@@ -11,10 +11,11 @@ struct MacViewerApp: App {
             HostListView(
                 store: hostStore,
                 launchDemoSession: args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal"),
+                launchDemoDirectTerminal: args.contains("-DemoDirectTerminal"),
                 initialDemoSheet: args.contains("-DemoTerminal") ? "terminal" : (args.contains("-DemoApps") ? "apps" : (args.contains("-DemoAntigravity") ? "antigravity" : (args.contains("-DemoReader") ? "reader" : nil)))
             )
             .onAppear {
-                if args.contains("-DemoHosts") || args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal") {
+                if args.contains("-DemoHosts") || args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal") || args.contains("-DemoDirectTerminal") {
                     hostStore.loadDemoHostsIfNeeded()
                 }
             }

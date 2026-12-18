@@ -7,6 +7,7 @@ import RFBCore
 final class CompanionHTTPServer {
     private let port: UInt16
     private let bridge: MacWindowBridge
+    private let ptyManager: PTYManager
     private let acceptQueue = DispatchQueue(label: "macviewer.companion.accept", qos: .userInitiated)
     private let workerQueue = DispatchQueue(label: "macviewer.companion.worker", qos: .userInitiated, attributes: .concurrent)
     private var serverFD: Int32 = -1
@@ -18,9 +19,16 @@ final class CompanionHTTPServer {
         return enc
     }()
 
-    init(port: UInt16, bridge: MacWindowBridge) {
+    private let decoder: JSONDecoder = {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return dec
+    }()
+
+    init(port: UInt16, bridge: MacWindowBridge, ptyManager: PTYManager) {
         self.port = port
         self.bridge = bridge
+        self.ptyManager = ptyManager
     }
 
     func start() throws {
@@ -100,7 +108,7 @@ final class CompanionHTTPServer {
             }
             var yes: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
-            var timeout = timeval(tv_sec: 3, tv_usec: 0)
+            var timeout = timeval(tv_sec: 10, tv_usec: 0)
             setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
@@ -130,10 +138,42 @@ final class CompanionHTTPServer {
             return
         }
         let headerData = Data(buffer[..<headerEnd.lowerBound])
-        dispatchRequest(headerData: headerData, fd: fd)
+        var bodyData = Data(buffer[headerEnd.upperBound...])
+
+        // Read remaining HTTP request body if Content-Length is specified (capped at 256 KB)
+        if let headerText = String(data: headerData, encoding: .utf8) {
+            let contentLength = parseContentLength(headerText)
+            if contentLength > 262_144 {
+                sendJSON(status: "413 Payload Too Large", payload: ["ok": false, "error": "payload_too_large"], fd: fd)
+                return
+            }
+            while bodyData.count < contentLength {
+                let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+                if n <= 0 { break }
+                bodyData.append(contentsOf: chunk[0..<n])
+            }
+            if contentLength > 0 && bodyData.count > contentLength {
+                bodyData = Data(bodyData.prefix(contentLength))
+            }
+        }
+
+        dispatchRequest(headerData: headerData, bodyData: bodyData, fd: fd)
     }
 
-    private func dispatchRequest(headerData: Data, fd: Int32) {
+    private func parseContentLength(_ headerText: String) -> Int {
+        for line in headerText.components(separatedBy: "\r\n").dropFirst() {
+            if let idx = line.firstIndex(of: ":") {
+                let key = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                if key == "content-length" {
+                    let val = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                    return max(0, Int(val) ?? 0)
+                }
+            }
+        }
+        return 0
+    }
+
+    private func dispatchRequest(headerData: Data, bodyData: Data, fd: Int32) {
         guard let headerText = String(data: headerData, encoding: .utf8) else {
             sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "invalid_headers"], fd: fd)
             return
@@ -144,13 +184,20 @@ final class CompanionHTTPServer {
             return
         }
 
-        // Validate Host header to mitigate DNS rebinding (allow loopback and Tailscale Serve .ts.net hosts)
+        // Validate Host header to mitigate DNS rebinding and block cross-site browser POST CSRF
         var hostHeader = ""
+        var originHeader: String?
+        var fetchSiteHeader: String?
         for line in lines.dropFirst() {
             if let idx = line.firstIndex(of: ":") {
                 let key = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
                 if key == "host" {
-                    hostHeader = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces).lowercased()
+                    hostHeader = value.lowercased()
+                } else if key == "origin" {
+                    originHeader = value
+                } else if key == "sec-fetch-site" {
+                    fetchSiteHeader = value.lowercased()
                 }
             }
         }
@@ -165,8 +212,15 @@ final class CompanionHTTPServer {
             return
         }
         let method = String(parts[0])
+        if method == "POST", (originHeader != nil || fetchSiteHeader == "cross-site") {
+            sendJSON(status: "403 Forbidden", payload: ["ok": false, "error": "disallowed_origin"], fd: fd)
+            return
+        }
+
         let rawPath = String(parts[1])
-        let path = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
+        let pathAndQuery = rawPath.split(separator: "?", maxSplits: 1)
+        let path = String(pathAndQuery.first ?? Substring(rawPath))
+        let queryParams = parseQuery(pathAndQuery.count > 1 ? String(pathAndQuery[1]) : "")
 
         if (method == "GET" || method == "HEAD") && (path == "/" || path == "/healthz" || path == "/v1/status") {
             sendCodable(bridge.status(), headOnly: method == "HEAD", fd: fd)
@@ -210,7 +264,61 @@ final class CompanionHTTPServer {
             }
         }
 
+        if method == "POST" && path == "/v1/pty/open" {
+            let req = (try? decoder.decode(PTYOpenRequest.self, from: bodyData)) ?? PTYOpenRequest()
+            sendCodable(ptyManager.open(request: req), fd: fd)
+            return
+        }
+
+        if path.hasPrefix("/v1/pty/") {
+            let rest = path.dropFirst("/v1/pty/".count).split(separator: "/")
+            if rest.count == 2 {
+                let sessionID = String(rest[0])
+                let action = String(rest[1])
+                if method == "GET" && action == "poll" {
+                    let since = Int(queryParams["since"] ?? "0") ?? 0
+                    let waitMs = Int(queryParams["waitMs"] ?? "2500") ?? 2500
+                    sendCodable(ptyManager.poll(id: sessionID, sinceSeq: since, waitMs: waitMs), fd: fd)
+                    return
+                }
+                if method == "POST" && action == "input" {
+                    guard let req = try? decoder.decode(PTYInputRequest.self, from: bodyData) else {
+                        sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "invalid_input_body"], fd: fd)
+                        return
+                    }
+                    sendCodable(ptyManager.writeInput(id: sessionID, data: req.decodedData), fd: fd)
+                    return
+                }
+                if method == "POST" && action == "resize" {
+                    guard let req = try? decoder.decode(PTYResizeRequest.self, from: bodyData) else {
+                        sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "invalid_resize_body"], fd: fd)
+                        return
+                    }
+                    sendCodable(ptyManager.resize(id: sessionID, cols: req.cols, rows: req.rows), fd: fd)
+                    return
+                }
+                if method == "POST" && action == "close" {
+                    sendCodable(ptyManager.close(id: sessionID), fd: fd)
+                    return
+                }
+            }
+        }
+
         sendJSON(status: "404 Not Found", payload: ["ok": false, "error": "not_found"], fd: fd)
+    }
+
+    private func parseQuery(_ query: String) -> [String: String] {
+        guard !query.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        for pair in query.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if let k = kv.first {
+                let key = String(k).removingPercentEncoding ?? String(k)
+                let val = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+                out[key] = val
+            }
+        }
+        return out
     }
 
     private func isAllowedHost(_ hostHeader: String) -> Bool {

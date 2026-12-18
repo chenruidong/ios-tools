@@ -35,13 +35,15 @@ let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 
 let bridge = MacWindowBridge()
-let server = CompanionHTTPServer(port: port, bridge: bridge)
+let ptyManager = PTYManager()
+let server = CompanionHTTPServer(port: port, bridge: bridge, ptyManager: ptyManager)
 
 // Graceful shutdown on SIGTERM / SIGINT so launchd restarts never race the listening socket
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
 let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 sigTermSource.setEventHandler {
+    ptyManager.closeAll()
     server.stop()
     exit(0)
 }
@@ -49,6 +51,7 @@ sigTermSource.resume()
 
 let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 sigIntSource.setEventHandler {
+    ptyManager.closeAll()
     server.stop()
     exit(0)
 }

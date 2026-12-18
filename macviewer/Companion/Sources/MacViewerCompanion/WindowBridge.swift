@@ -39,7 +39,8 @@ final class MacWindowBridge {
             capabilities: CompanionCapabilities(
                 accessibilityTrusted: trusted,
                 supportsWindowFocus: trusted,
-                supportsTextExtraction: trusted
+                supportsTextExtraction: trusted,
+                supportsPTY: true
             )
         )
     }
@@ -128,7 +129,8 @@ final class MacWindowBridge {
             capabilities: CompanionCapabilities(
                 accessibilityTrusted: trusted,
                 supportsWindowFocus: trusted,
-                supportsTextExtraction: trusted
+                supportsTextExtraction: trusted,
+                supportsPTY: true
             )
         )
     }

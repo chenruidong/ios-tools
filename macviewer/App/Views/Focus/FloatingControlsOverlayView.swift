@@ -42,12 +42,12 @@ struct FloatingControlsOverlayView: View {
             anchored.append((control, CGPoint(x: viewX, y: viewY)))
         }
 
-        // Keep pills cleanly between the top status pill and the bottom thumb rail + dock
+        // Keep pills cleanly below the status bar area and above the bottom thumb rail + dock
         let safeRect = CGRect(
             x: 8,
-            y: 66,
+            y: 20,
             width: max(80, containerSize.width - 16),
-            height: max(120, containerSize.height - 210)
+            height: max(120, containerSize.height - 164)
         )
         return WindowControlRanker.layoutOverlayPills(items: anchored, safeRect: safeRect)
     }

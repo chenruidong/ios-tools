@@ -226,8 +226,8 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         scrollView.backgroundColor = .clear
         scrollView.bounces = true
         scrollView.bouncesZoom = true
-        scrollView.alwaysBounceHorizontal = false
-        scrollView.alwaysBounceVertical = false
+        scrollView.alwaysBounceHorizontal = true
+        scrollView.alwaysBounceVertical = true
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.decelerationRate = .fast
@@ -371,18 +371,23 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         let apply = {
             self.scrollView.zoomScale = target
             self.centerContent()
-            if recenter && target > fit + 0.01 {
-                let offset = DisplayViewportMath.initialContentOffset(
-                    remoteSize: self.remoteSize,
-                    zoomScale: target,
-                    viewportSize: vp
-                )
-                self.scrollView.contentOffset = offset
+            if recenter {
+                if target > fit + 0.01 {
+                    let offset = DisplayViewportMath.initialContentOffset(
+                        remoteSize: self.remoteSize,
+                        zoomScale: target,
+                        viewportSize: vp
+                    )
+                    self.scrollView.contentOffset = offset
+                } else {
+                    self.scrollView.contentOffset = self.centeredFitOffset(viewportSize: vp)
+                }
             }
         }
 
         apply()
         reportZoomPercent()
+        reportVisibleRemoteRect()
     }
 
     func stepZoom(factor: CGFloat, animated: Bool) {
@@ -449,8 +454,11 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
                     zoomScale: target,
                     viewportSize: vp
                 )
+            } else {
+                scrollView.contentOffset = centeredFitOffset(viewportSize: vp)
             }
             reportZoomPercent()
+            reportVisibleRemoteRect()
         } else if wasAtFit || scrollView.zoomScale < fit {
             scrollView.zoomScale = fit
             reportZoomPercent()
@@ -469,15 +477,29 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         }
     }
 
+    private func centeredFitOffset(viewportSize vp: CGSize) -> CGPoint {
+        let usableH = max(120, vp.height - (keyboardBottomInset > 0 ? 0 : bottomChromeInset))
+        let x = (scrollView.contentSize.width - vp.width) * 0.5
+        let y = (scrollView.contentSize.height - usableH) * 0.5
+        return CGPoint(x: x, y: y)
+    }
+
     private func centerContent() {
         let visibleHeight = max(120, scrollView.bounds.height - keyboardBottomInset)
-        let horizontalInset = max(0, (scrollView.bounds.width - scrollView.contentSize.width) * 0.5)
-        let verticalInset = max(0, (visibleHeight - scrollView.contentSize.height) * 0.5)
+        let centerHorizontal = max(0, (scrollView.bounds.width - scrollView.contentSize.width) * 0.5)
+        let centerVertical = max(0, (visibleHeight - scrollView.contentSize.height) * 0.5)
+
+        // Allow dragging the remote desktop well past all 4 screen edges so edge elements
+        // (menu bar, traffic lights, Dock, side scrollbars) can be pulled effortlessly into thumb reach.
+        let overscrollX = max(centerHorizontal, scrollView.bounds.width * 0.42)
+        let overscrollTop = max(centerVertical, max(120, visibleHeight * 0.28))
+        let overscrollBottom = max(centerVertical, bottomChromeInset + max(120, visibleHeight * 0.24))
+
         scrollView.contentInset = UIEdgeInsets(
-            top: verticalInset,
-            left: horizontalInset,
-            bottom: verticalInset + keyboardBottomInset,
-            right: horizontalInset
+            top: overscrollTop,
+            left: overscrollX,
+            bottom: overscrollBottom + keyboardBottomInset,
+            right: overscrollX
         )
     }
 

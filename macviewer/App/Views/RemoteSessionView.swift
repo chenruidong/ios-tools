@@ -261,68 +261,10 @@ struct RemoteSessionView: View {
         }
     }
 
-    // MARK: - iPhone Focus Overlay (Minimal Top Pill + Thumb-Zone Bottom Focus Dock)
+    // MARK: - iPhone Focus Overlay (Clean Unobstructed Top + Thumb-Zone Bottom Control Rail & Dock)
 
     private var compactPhoneOverlay: some View {
         VStack(spacing: 8) {
-            // Minimal top status pill
-            HStack(spacing: 8) {
-                Button {
-                    controller.disconnect()
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .frame(width: 28, height: 28)
-                        .background(.white.opacity(0.14), in: Circle())
-                }
-                .accessibilityLabel("Disconnect")
-
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(controller.focusedWindow?.appName ?? host.name)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        if let win = controller.focusedWindow, !win.title.isEmpty {
-                            Text(win.title)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.white.opacity(0.68))
-                                .lineLimit(1)
-                        }
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                if controller.isCompanionAvailable {
-                    HStack(spacing: 4) {
-                        Image(systemName: controller.isCompanionAccessibilityTrusted ? "bolt.fill" : "bolt")
-                            .font(.system(size: 9, weight: .bold))
-                        Text(controller.isCompanionAccessibilityTrusted ? "Focus" : "AX Off")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        (controller.isCompanionAccessibilityTrusted ? Color.green : Color.orange).opacity(0.24),
-                        in: Capsule()
-                    )
-                }
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.82), in: Capsule())
-            .background(.ultraThinMaterial, in: Capsule())
-            .environment(\.colorScheme, .dark)
-            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-
             if controller.isTapToReadArmed {
                 HStack(spacing: 8) {
                     Image(systemName: "viewfinder")
@@ -342,6 +284,7 @@ struct RemoteSessionView: View {
                 .padding(.vertical, 8)
                 .background(Color.cyan.opacity(0.88), in: Capsule())
                 .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                .padding(.top, 10)
             }
 
             Spacer()
@@ -601,6 +544,13 @@ struct RemoteSessionView: View {
                     controller.requestRefresh()
                 } label: {
                     Label("Refresh Screen", systemImage: "arrow.clockwise")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    controller.disconnect()
+                    onClose()
+                } label: {
+                    Label("Disconnect", systemImage: "xmark.circle")
                 }
             } label: {
                 VStack(spacing: 3) {
@@ -897,6 +847,13 @@ struct RemoteSessionView: View {
                 Text("Using macOS Screen Sharing over Tailscale")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.65))
+                Button("Cancel") {
+                    controller.disconnect()
+                    onClose()
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .padding(.top, 2)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 20)

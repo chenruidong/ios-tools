@@ -53,6 +53,10 @@ Optionally copy `.env.local.example` to `.env.local` if you want to pin a specif
    ```
 4. Add a row to the table above. `scripts/test.sh <tool>` and `scripts/deploy.sh <tool>` work automatically.
 
+## Versioning & Release Tags
+
+Each tool versions independently using app-prefixed tags: `<tool>-v<X.Y.Z>` (for example `notepad-v1.3.1`, `macviewer-v1.5.0`, `dashboard-v1.0.0`). Older unprefixed `v1.0.0`–`v1.4.2` tags are kept for backwards compatibility; use `<tool>-v<X.Y.Z>` for all new releases.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

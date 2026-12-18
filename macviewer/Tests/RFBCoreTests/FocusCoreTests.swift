@@ -91,6 +91,44 @@ final class FocusCoreTests: XCTestCase {
         XCTAssertEqual(code, "Hello world\nsecond line\nNew paragraph")
     }
 
+    private func fragment(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat,
+                          _ height: CGFloat = 0.02) -> RecognizedTextFragment {
+        RecognizedTextFragment(text: text, normalizedRect: CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    func testReadingPaneSeparatesRailsAndCornerCard() {
+        let fragments = [
+            fragment("tab", 0.4, 0.01, 0.25), fragment("status", 0.7, 0.98, 0.25),
+            fragment("a", 0.02, 0.09, 0.1), fragment("b", 0.02, 0.19, 0.1),
+            fragment("notice", 0.72, 0.09, 0.2), fragment("detail", 0.72, 0.12, 0.2),
+            fragment("Title", 0.24, 0.09, 0.19, 0.03),
+            fragment("Several words", 0.24, 0.13, 0.23), fragment("here", 0.48, 0.13, 0.11),
+            fragment("10. Another line", 0.24, 0.16, 0.51)
+        ]
+        XCTAssertEqual(TextBlockFormatter.format(fragments: fragments.reversed(), kind: .document),
+                       "Title\n\nSeveral words here\n\n10. Another line")
+    }
+
+    func testSinglePaneEdgesAndMeasuredIndentation() {
+        let fragments = [
+            fragment("start", 0.01, 0.01, 0.05), fragment("next", 0.01, 0.04, 0.04),
+            fragment("body", 0.05, 0.07, 0.04), fragment("last", 0.01, 0.94, 0.04),
+            fragment("end", 0.01, 0.97, 0.03)
+        ]
+        XCTAssertEqual(TextBlockFormatter.format(fragments: fragments, kind: .code),
+                       "start\nnext\n    body\nlast\nend")
+    }
+
+    func testListMarkersInSeparateColumn() {
+        let fragments = [
+            fragment("•", 0.1, 0.2, 0.01), fragment("One", 0.15, 0.2, 0.3),
+            fragment("-", 0.1, 0.25, 0.01), fragment("Two", 0.15, 0.25, 0.3),
+            fragment("*", 0.1, 0.3, 0.01), fragment("Three", 0.15, 0.3, 0.3)
+        ]
+        XCTAssertEqual(TextBlockFormatter.format(fragments: fragments, kind: .document),
+                       "• One\n\n- Two\n\n* Three")
+    }
+
     func testCompanionEndpointResolution() {
         XCTAssertEqual(
             CompanionEndpointResolver.resolveBaseURL(rfbHost: "my-mac.tail1234.ts.net", companionHost: "", companionPort: 8848)?.absoluteString,

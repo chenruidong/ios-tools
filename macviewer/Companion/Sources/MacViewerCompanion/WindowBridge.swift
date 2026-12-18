@@ -14,8 +14,8 @@ final class MacWindowBridge {
 
     private let axTimeoutSeconds: Float = 0.15
     private let maxTextBytes = 64 * 1024
-    private let maxVisitedNodes = 220
-    private let maxTraversalDepth = 10
+    private let maxVisitedNodes = 4096
+    private let maxTraversalDepth = 64
 
     func isScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
@@ -235,20 +235,36 @@ final class MacWindowBridge {
             )
         }
 
-        let appElement = AXUIElementCreateApplication(target.pid)
-        AXUIElementSetMessagingTimeout(appElement, axTimeoutSeconds)
-
-        let candidates = fetchAXWindows(pid: target.pid)
-        let axWindow: AXUIElement?
-        if let matched = matchAXWindow(cgBounds: target.bounds, cgTitle: target.title, candidates: candidates) {
-            axWindow = matched.element
-        } else if let focusedWin = copyAXElement(appElement, attribute: kAXFocusedWindowAttribute as CFString) {
-            axWindow = focusedWin
-        } else {
-            axWindow = candidates.first?.element
+        // Chromium creates its accessibility tree lazily. Detect bundled engines
+        // without tying support to specific editor or browser bundle identifiers.
+        if let bundle = NSRunningApplication(processIdentifier: target.pid)?.bundleURL,
+           let frameworks = try? FileManager.default.contentsOfDirectory(
+               atPath: bundle.appendingPathComponent("Contents/Frameworks").path
+           ), frameworks.contains(where: {
+               guard $0.hasSuffix(".framework") else { return false }
+               return $0 == "Electron Framework.framework" || $0.hasSuffix("Chrome Framework.framework")
+                   || $0 == "Chromium Framework.framework"
+                   || FileManager.default.fileExists(atPath: bundle.appendingPathComponent(
+                       "Contents/Frameworks/\($0)/Resources/icudtl.dat").path)
+           }) {
+            let app = AXUIElementCreateApplication(target.pid)
+            AXUIElementSetMessagingTimeout(app, axTimeoutSeconds)
+            var activated = false
+            for flag in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+                var existing: CFTypeRef?
+                AXUIElementCopyAttributeValue(app, flag as CFString, &existing)
+                if (existing as? Bool) != true,
+                   AXUIElementSetAttributeValue(app, flag as CFString, kCFBooleanTrue) == .success {
+                    activated = true
+                }
+            }
+            if activated {
+                Thread.sleep(forTimeInterval: 0.08)
+            }
         }
 
-        guard let rootWindow = axWindow else {
+        let candidates = fetchAXWindows(pid: target.pid)
+        guard let matched = matchAXWindow(cgBounds: target.bounds, cgTitle: target.title, candidates: candidates) else {
             return ReadWindowResponse(
                 ok: false,
                 windowID: cgWindowID,
@@ -261,39 +277,8 @@ final class MacWindowBridge {
             )
         }
 
-        let deadline = Date().addingTimeInterval(0.45)
-        var extracted = ""
-        var truncated = false
-
-        // 1. Check focused element inside app first (often the active terminal/editor text area!)
-        if let focusedElem = copyAXElement(appElement, attribute: kAXFocusedUIElementAttribute as CFString),
-           !isSecureField(focusedElem) {
-            if let text = extractDirectText(from: focusedElem), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                extracted = text
-            }
-        }
-
-        // 2. If focused element wasn't a rich text container, traverse the target window boundedly
-        if extracted.count < 40 {
-            var chunks: [String] = []
-            var seen = Set<String>()
-            var visited = 0
-            collectText(
-                from: rootWindow,
-                depth: 0,
-                deadline: deadline,
-                visited: &visited,
-                chunks: &chunks,
-                seen: &seen
-            )
-            let joined = chunks.joined(separator: "\n")
-            if joined.count > extracted.count {
-                extracted = joined
-            }
-        }
-
-        let cleaned = extracted.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else {
+        let (finalText, truncated) = collectText(from: matched.element, window: target.bounds, kind: defaultKind)
+        guard !finalText.isEmpty else {
             return ReadWindowResponse(
                 ok: false,
                 windowID: cgWindowID,
@@ -304,17 +289,6 @@ final class MacWindowBridge {
                 text: "",
                 message: "No accessible text exposed by this window."
             )
-        }
-
-        var finalText = cleaned
-        if finalText.utf8.count > maxTextBytes {
-            truncated = true
-            // Keep the tail for terminals/logs so latest output is visible, head for documents!
-            if defaultKind == .code {
-                finalText = String(finalText.suffix(maxTextBytes / 2))
-            } else {
-                finalText = String(finalText.prefix(maxTextBytes / 2))
-            }
         }
 
         let finalKind = ReaderPresentationKind.infer(appName: appName, bundleID: bundleID, text: finalText)
@@ -377,50 +351,42 @@ final class MacWindowBridge {
     }
 
     private func matchAXWindow(cgBounds: CGRect, cgTitle: String, candidates: [AXWindowSummary]) -> AXWindowSummary? {
-        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates.first }
+        let title = cgTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         var best: (AXWindowSummary, CGFloat)?
-        for cand in candidates {
-            let delta = abs(cand.bounds.minX - cgBounds.minX)
-                + abs(cand.bounds.minY - cgBounds.minY)
-                + abs(cand.bounds.width - cgBounds.width)
-                + abs(cand.bounds.height - cgBounds.height)
-            var score = delta
-            if !cgTitle.isEmpty && cand.title == cgTitle {
-                score -= 100
-            }
-            if best == nil || score < best!.1 {
-                best = (cand, score)
-            }
+        for candidate in candidates {
+            let bounds = candidate.bounds
+            let common = bounds.intersection(cgBounds)
+            let intersection = common.isNull ? 0 : common.width * common.height
+            let union = bounds.width * bounds.height + cgBounds.width * cgBounds.height - intersection
+            let overlap = intersection / max(1, union)
+            let sameTitle = !title.isEmpty && candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(title) == .orderedSame
+            guard overlap >= 0.6 || sameTitle else { continue }
+            let score = overlap + (sameTitle ? 0.4 : 0)
+            if score > (best?.1 ?? 0) { best = (candidate, score) }
         }
-        guard let (winner, score) = best, score < 80 else { return nil }
-        return winner
+        return best?.0
     }
 
-    private func isSecureField(_ element: AXUIElement) -> Bool {
-        let subrole = copyAXString(element, attribute: kAXSubroleAttribute as CFString)
-        return subrole == (kAXSecureTextFieldSubrole as String)
-    }
-
-    private func extractDirectText(from element: AXUIElement) -> String? {
-        if isSecureField(element) { return nil }
-        let role = copyAXString(element, attribute: kAXRoleAttribute as CFString) ?? ""
-
+    private func editorText(_ element: AXUIElement, deadline: TimeInterval, truncated: inout Bool) -> String? {
         // Selected text if user explicitly selected something non-trivial
         if let selected = copyAXString(element, attribute: kAXSelectedTextAttribute as CFString),
-           selected.count >= 12 {
+           selected.prefix(12).count == 12 {
             return selected
         }
 
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         // Visible character range (fast & avoids dumping 10 MB terminal scrollback!)
         var rangeRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXVisibleCharacterRangeAttribute as CFString, &rangeRef) == .success,
            let rangeRef, CFGetTypeID(rangeRef) == AXValueGetTypeID() {
             var cfRange = CFRange(location: 0, length: 0)
             if AXValueGetValue(rangeRef as! AXValue, .cfRange, &cfRange), cfRange.length > 0 {
-                // Expand slightly upward if tiny, cap at 32k chars
+                // AX ranges use UTF-16 units. Enforce the byte budget separately.
                 let cappedLen = min(cfRange.length, 32_768)
                 var queryRange = CFRange(location: cfRange.location, length: cappedLen)
-                if let axRange = AXValueCreate(.cfRange, &queryRange) {
+                if ProcessInfo.processInfo.systemUptime < deadline, let axRange = AXValueCreate(.cfRange, &queryRange) {
                     var strRef: CFTypeRef?
                     if AXUIElementCopyParameterizedAttributeValue(
                         element,
@@ -428,65 +394,134 @@ final class MacWindowBridge {
                         axRange,
                         &strRef
                     ) == .success, let str = strRef as? String, !str.isEmpty {
+                        truncated = cappedLen < cfRange.length
                         return str
                     }
                 }
             }
         }
 
-        // Direct AXValue for text areas / static text / web areas
-        let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXStaticText", "AXWebArea"]
-        if textRoles.contains(role),
-           let val = copyAXString(element, attribute: kAXValueAttribute as CFString),
-           !val.isEmpty {
-            return val
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+        return copyAXString(element, attribute: kAXValueAttribute as CFString)
+    }
+
+    private struct Pane {
+        let weight: CGFloat
+        var chunks: [(path: [Int], block: [Int]?, text: String)] = []
+        var bytes = 0
+        var truncated = false
+        var score: CGFloat { weight * CGFloat(bytes) }
+    }
+
+    // Trim only incomplete UTF-8 scalars at the cut. Keep the tail of logs.
+    private func clipped(_ text: String, to limit: Int, keepTail: Bool) -> String {
+        let bytes = text.utf8
+        if keepTail {
+            let suffix = bytes.suffix(limit).drop(while: { $0 & 0xc0 == 0x80 })
+            return String(decoding: suffix, as: UTF8.self)
         }
-        return nil
+        var end = bytes.index(bytes.startIndex, offsetBy: limit)
+        while bytes[end] & 0xc0 == 0x80 { end = bytes.index(before: end) }
+        return String(decoding: bytes[..<end], as: UTF8.self)
     }
 
     private func collectText(
-        from element: AXUIElement,
-        depth: Int,
-        deadline: Date,
-        visited: inout Int,
-        chunks: inout [String],
-        seen: inout Set<String>
-    ) {
-        if depth > maxTraversalDepth || visited >= maxVisitedNodes || Date() > deadline { return }
-        visited += 1
-        if isSecureField(element) { return }
+        from root: AXUIElement, window: CGRect, kind: ReaderPresentationKind
+    ) -> (String, Bool) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.55
+        let ignored: Set<String> = ["AXToolbar", "AXMenuBar", "AXMenu", "AXTabGroup", "AXOutline",
+                                    "AXButton", "AXPopUpButton", "AXScrollBar"]
+        let containers: Set<String> = ["AXWebArea", "AXScrollArea", "AXTextArea"]
+        let blocks: Set<String> = ["AXHeading", "AXParagraph", "AXListItem"]
+        let leaves: Set<String> = ["AXHeading", "AXLink", "AXListMarker", "AXWebArea", "AXParagraph"]
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXSizeAttribute, kAXChildrenAttribute] as CFArray
+        typealias Node = (element: AXUIElement, path: [Int], pane: Int, block: [Int]?)
+        var queue: [Node] = [(root, [], 0, nil)]
+        var seenHashes = Set<CFHashCode>([CFHash(root)])
+        var panes = [Pane(weight: 1)]
+        var cursor = 0
+        var limited = false
 
-        let role = copyAXString(element, attribute: kAXRoleAttribute as CFString) ?? ""
-        // Skip toolbar / menu chrome so we capture actual window content
-        let skipRoles: Set<String> = ["AXToolbar", "AXMenuBar", "AXMenu", "AXTabGroup"]
-        if skipRoles.contains(role) && depth > 0 { return }
+        // Breadth first discovery keeps a large early sibling from consuming
+        // the whole traversal. Child-index paths restore DOM order afterwards.
+        while cursor < queue.count {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { limited = true; break }
+            let (element, path, parent, enclosingBlock) = queue[cursor]
+            cursor += 1
+            AXUIElementSetMessagingTimeout(element, min(0.06, Float(remaining)))
+            var result: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, attributes, [], &result) == .success,
+                  let values = result as? [AnyObject], values.count == 4,
+                  let role = values[0] as? String, !ignored.contains(role),
+                  !(path.isEmpty && role == "AXApplication"),
+                  !(path.count > 0 && role == "AXApplication"),
+                  values[1] as? String != kAXSecureTextFieldSubrole as String else { continue }
 
-        if let direct = extractDirectText(from: element) {
-            let trimmed = direct.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.count >= 2 && !seen.contains(trimmed) {
-                seen.insert(trimmed)
-                chunks.append(trimmed)
-                // If we hit a big primary AXTextArea (e.g. Terminal / Notes / Editor), don't waste time walking siblings
-                if role == "AXTextArea" && trimmed.count >= 80 {
-                    return
+            var size = CGSize.zero
+            if CFGetTypeID(values[2]) == AXValueGetTypeID() {
+                AXValueGetValue(values[2] as! AXValue, .cgSize, &size)
+            }
+            let width = size.width / max(1, window.width)
+            let height = size.height / max(1, window.height)
+            let container = containers.contains(role)
+            let children = values[3] as? [AXUIElement] ?? []
+            if width > 0 && width < 0.32 && (container || (role == "AXGroup" && height > 0.45)) { continue }
+
+            let subrole = values[1] as? String ?? ""
+            let block = blocks.contains(role) || blocks.contains(subrole) ? path : enclosingBlock
+            var pane = parent
+            if container {
+                pane = panes.count
+                panes.append(Pane(weight: 1 + min(width, 1) + min(height, 1)))
+            }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { limited = true; break }
+            var text: String?
+            if role == "AXTextArea" || role == "AXTextField" {
+                text = editorText(element, deadline: deadline, truncated: &panes[pane].truncated)
+            } else if role == "AXStaticText" || (children.isEmpty && leaves.contains(role)) {
+                text = copyAXString(element, attribute: kAXValueAttribute as CFString)
+                if role != "AXWebArea", text?.isEmpty != false, ProcessInfo.processInfo.systemUptime < deadline {
+                    text = copyAXString(element, attribute: kAXTitleAttribute as CFString)
+                }
+            }
+            if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let space = maxTextBytes - panes[pane].bytes - (panes[pane].chunks.isEmpty ? 0 : 1)
+                guard space > 0 else { panes[pane].truncated = true; continue }
+                var chunk = text
+                if text.utf8.count > space {
+                    panes[pane].truncated = true
+                    chunk = clipped(text, to: space, keepTail: kind == .code)
+                }
+                panes[pane].bytes += chunk.utf8.count + (panes[pane].chunks.isEmpty ? 0 : 1)
+                panes[pane].chunks.append((path, block, chunk))
+                continue
+            }
+            guard !children.isEmpty else { continue }
+            guard path.count < maxTraversalDepth else { limited = true; continue }
+            let capacity = maxVisitedNodes - queue.count
+            if children.count > capacity { limited = true }
+            for (index, child) in children.prefix(capacity).enumerated() {
+                let h = CFHash(child)
+                if seenHashes.insert(h).inserted {
+                    queue.append((child, path + [index], pane, block))
                 }
             }
         }
 
-        var childrenRef: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef)
-        guard err == .success, let children = childrenRef as? [AXUIElement] else { return }
-        for child in children {
-            if visited >= maxVisitedNodes || Date() > deadline { break }
-            collectText(from: child, depth: depth + 1, deadline: deadline, visited: &visited, chunks: &chunks, seen: &seen)
+        guard let best = panes.max(by: { $0.score < $1.score }) else { return ("", limited) }
+        let ordered = best.chunks.sorted { $0.path.lexicographicallyPrecedes($1.path) }
+        var output = ""
+        var previousBlock: [Int]?
+        for chunk in ordered {
+            if !output.isEmpty {
+                let inline = chunk.block != nil && chunk.block == previousBlock && kind == .document
+                output += inline ? " " : "\n"
+            }
+            output += chunk.text
+            previousBlock = chunk.block
         }
-    }
-
-    private func copyAXElement(_ element: AXUIElement, attribute: CFString) -> AXUIElement? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &ref) == .success, let ref else { return nil }
-        guard CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
-        return (ref as! AXUIElement)
+        return (output.trimmingCharacters(in: .newlines), limited || best.truncated)
     }
 
     private func copyAXString(_ element: AXUIElement, attribute: CFString) -> String? {

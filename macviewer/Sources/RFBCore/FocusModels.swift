@@ -444,6 +444,82 @@ public struct RecognizedTextFragment: Equatable, Sendable {
 }
 
 public enum TextBlockFormatter {
+    private typealias Fragment = RecognizedTextFragment
+
+    // Require repeated, vertically concurrent text on both sides of a gutter.
+    // A paragraph indent or a single split heading cannot establish a pane.
+    private static func readingPane(_ input: [Fragment]) -> [Fragment] {
+        guard input.count >= 4 else { return input }
+        let heights = input.map(\.normalizedRect.height).sorted()
+        let h = max(0.005, heights[heights.count / 2])
+        // A tight crop can start or end in the middle of a paragraph. Keep
+        // edge rows that continue a nearby column at normal line spacing.
+        let top = min(0.055, 2 * h)
+        let bottom = 1 - min(0.04, 1.5 * h)
+        let interior = input.filter { $0.normalizedRect.midY > top && $0.normalizedRect.midY < bottom }
+        guard interior.count >= 3 else { return input }
+        var body = input.filter { item in
+            let r = item.normalizedRect
+            if r.midY > top && r.midY < bottom { return true }
+            return interior.contains {
+                let neighbor = $0.normalizedRect
+                return abs(r.minX - neighbor.minX) < 0.015 && abs(r.midY - neighbor.midY) < 1.8 * h
+                    && r.height >= 0.85 * h
+            }
+        }
+
+        // A floating corner card can cross an otherwise continuous gutter.
+        // Multiple stacked labels can overlap underlying text. For a single
+        // label, require a horizontal gap from other text in the same band.
+        let corner = body.filter { $0.normalizedRect.minX > 0.68 }
+        let card = bounds(corner)
+        if !corner.isEmpty, card.maxY < 0.22, card.height < 0.16 {
+            let neighbors = body.filter {
+                let r = $0.normalizedRect
+                return r.minX < card.minX && r.maxY > card.minY - h && r.minY < card.maxY + h
+            }
+            if card.height > 1.8 * h || (!neighbors.isEmpty && bounds(neighbors).maxX + 0.035 < card.minX) {
+                body.removeAll { $0.normalizedRect.minX >= card.minX }
+            }
+        }
+
+        let sorted = body.sorted { $0.normalizedRect.minX < $1.normalizedRect.minX }
+        var columns: [[Fragment]] = []
+        var right: CGFloat = -1
+        for item in sorted {
+            if columns.isEmpty || item.normalizedRect.minX - right > 0.018 { columns.append([]) }
+            columns[columns.count - 1].append(item)
+            right = max(right, item.normalizedRect.maxX)
+        }
+        func bounds(_ items: [Fragment]) -> CGRect {
+            items.reduce(CGRect.null) { $0.union($1.normalizedRect) }
+        }
+        func richness(_ items: [Fragment]) -> Double {
+            let rect = bounds(items)
+            let volume = items.reduce(0.0) { sum, item in
+                let length = Double(item.text.count)
+                return sum + length * (item.text.contains(" ") ? 1.5 : 1)
+            }
+            return volume * (0.15 + rect.width) * (0.5 + rect.height)
+        }
+        guard columns.count > 1,
+              let main = columns.map({ ($0, richness($0)) }).max(by: { $0.1 < $1.1 })?.0,
+              bounds(main).height > 2 * h, bounds(main).width > 0.22 else { return body }
+        let area = bounds(main)
+        return columns.flatMap { column -> [Fragment] in
+            let r = bounds(column)
+            let overlap = min(area.maxY, r.maxY) - max(area.minY, r.minY)
+            if column.allSatisfy({ startsListItem($0.text + " ") }) { return column }
+            if r == area || overlap < h || r.height < 2 * h { return column }
+            return []
+        }
+    }
+
+    private static func startsListItem(_ text: String) -> Bool {
+        text.hasPrefix("•") || text.hasPrefix("- ") || text.hasPrefix("* ")
+            || (text.first?.isNumber == true && text.drop(while: { $0.isNumber }).hasPrefix(". "))
+    }
+
     /// Reconstructs clean reading-order text from Vision OCR fragments (top-to-bottom, left-to-right).
     public static func format(
         fragments: [RecognizedTextFragment],
@@ -453,7 +529,7 @@ public enum TextBlockFormatter {
         guard !cleaned.isEmpty else { return "" }
 
         // Group fragments into visual lines using vertical midpoint overlap.
-        let sortedByY = cleaned.sorted { lhs, rhs in
+        let sortedByY = readingPane(cleaned).sorted { lhs, rhs in
             if abs(lhs.normalizedRect.midY - rhs.normalizedRect.midY) > 0.0001 {
                 return lhs.normalizedRect.midY < rhs.normalizedRect.midY
             }
@@ -491,10 +567,17 @@ public enum TextBlockFormatter {
         }
 
         if kind == .code {
-            return renderedLines.map(\.text).joined(separator: "\n")
+            let origin = renderedLines.map(\.rect.minX).min() ?? 0
+            let pitches = renderedLines.filter { $0.text.count >= 4 }
+                .map { $0.rect.width / CGFloat($0.text.count) }.sorted()
+            let pitch = pitches.isEmpty ? 0.01 : max(0.001, pitches[pitches.count / 2])
+            return renderedLines.map { line in
+                let spaces = min(80, Int(((line.rect.minX - origin) / pitch).rounded()))
+                return String(repeating: " ", count: spaces) + line.text
+            }.joined(separator: "\n")
         }
 
-        // Document mode: keep paragraph breaks when vertical gap exceeds ~1.5x average line height.
+        // Document mode: use line spacing and type size to distinguish blocks.
         let avgHeight = renderedLines.map(\.rect.height).reduce(0, +) / CGFloat(max(1, renderedLines.count))
         var paragraphs: [String] = []
         var current = ""
@@ -506,9 +589,8 @@ public enum TextBlockFormatter {
             }
             let prev = renderedLines[idx - 1]
             let verticalGap = line.rect.minY - prev.rect.maxY
-            let startsList = line.text.hasPrefix("•") || line.text.hasPrefix("- ") || line.text.hasPrefix("* ")
-                || (line.text.first?.isNumber == true && line.text.dropFirst().hasPrefix(". "))
-            let isParagraphBreak = verticalGap > max(0.014, avgHeight * 0.9) || startsList
+            let heading = max(prev.rect.height, line.rect.height) > avgHeight * 1.15
+            let isParagraphBreak = verticalGap > avgHeight * 0.55 || startsListItem(line.text) || heading
 
             if isParagraphBreak {
                 paragraphs.append(current)

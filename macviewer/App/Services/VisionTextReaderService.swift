@@ -54,8 +54,14 @@ enum VisionTextReaderService {
 
             for obs in observations {
                 guard let candidate = obs.topCandidates(1).first else { continue }
-                let str = candidate.string
-                guard !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                let str = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !str.isEmpty else { continue }
+                // Keep ASCII operators even before code/document inference.
+                if candidate.confidence < 0.35, str.count <= 2,
+                   str.rangeOfCharacter(from: .alphanumerics) == nil,
+                   !str.unicodeScalars.allSatisfy({ $0.isASCII || $0 == "•" || $0 == "→" }) {
+                    continue
+                }
                 // Vision boundingBox uses bottom-left origin; flip Y to top-left origin for TextBlockFormatter.
                 let box = obs.boundingBox
                 let topLeftRect = CGRect(

@@ -50,6 +50,8 @@ final class RemoteSessionController: ObservableObject {
     @Published private(set) var focusedWindow: RemoteWindowInfo?
     @Published private(set) var appIcons: [String: UIImage] = [:]
     @Published private(set) var isRefreshingWindows: Bool = false
+    @Published private(set) var companionDiagnostic: String?
+    @Published private(set) var resolvedCompanionURL: URL?
     @Published var activeReader: ReadWindowResponse?
     @Published private(set) var isLoadingReader: Bool = false
     @Published var isTapToReadArmed: Bool = false
@@ -66,6 +68,7 @@ final class RemoteSessionController: ObservableObject {
     private let client = RFBClient()
     private let companion = CompanionClient()
     private var lastConfig: RFBConnectionConfig?
+    private var currentHost: MacHost?
     private var companionBaseURL: URL?
 
     var isCompanionAvailable: Bool {
@@ -109,6 +112,7 @@ final class RemoteSessionController: ObservableObject {
 
     func connect(host: MacHost, password: String) {
         isDemoMode = false
+        currentHost = host
         let config = RFBConnectionConfig(
             host: host.host,
             port: host.port,
@@ -118,6 +122,8 @@ final class RemoteSessionController: ObservableObject {
         )
         lastConfig = config
         companionBaseURL = host.companionBaseURL
+        resolvedCompanionURL = companionBaseURL
+        companionDiagnostic = nil
         frameImage = nil
         frameSize = .zero
         companionStatus = nil
@@ -142,31 +148,98 @@ final class RemoteSessionController: ObservableObject {
 
     // MARK: - Companion Discovery & Window Catalog
 
+    private func companionOverrideKey(for hostID: UUID) -> String {
+        "macviewer.companion_override.\(hostID.uuidString)"
+    }
+
+    /// Resolves the Companion HTTPS base URL, auto-discovering `.ts.net` FQDN via MagicDNS if the host is a short name or Tailscale IP.
+    private func resolveEffectiveCompanionBaseURL() async -> URL? {
+        if let existing = companionBaseURL {
+            resolvedCompanionURL = existing
+            return existing
+        }
+        guard let host = currentHost else { return nil }
+        if let direct = host.companionBaseURL {
+            companionBaseURL = direct
+            resolvedCompanionURL = direct
+            return direct
+        }
+        if let saved = UserDefaults.standard.string(forKey: companionOverrideKey(for: host.id)),
+           !saved.isEmpty,
+           let url = CompanionEndpointResolver.resolveBaseURL(
+               rfbHost: host.host,
+               companionHost: saved,
+               companionPort: host.companionPort
+           ) {
+            companionBaseURL = url
+            resolvedCompanionURL = url
+            return url
+        }
+        if let discoveredFQDN = await CompanionClient.discoverTailscaleFQDN(for: host.host),
+           let url = CompanionEndpointResolver.resolveBaseURL(
+               rfbHost: host.host,
+               companionHost: discoveredFQDN,
+               companionPort: host.companionPort
+           ) {
+            companionBaseURL = url
+            resolvedCompanionURL = url
+            return url
+        }
+        companionDiagnostic = "Host '\(host.host)' is not a .ts.net name and MagicDNS lookup did not return a .ts.net FQDN. Enter your Mac's .ts.net hostname below."
+        return nil
+    }
+
+    func setManualCompanionHost(_ input: String) async {
+        let port = currentHost?.companionPort ?? CompanionEndpointResolver.defaultPort
+        guard let url = CompanionEndpointResolver.resolveBaseURL(
+            rfbHost: currentHost?.host ?? "",
+            companionHost: input,
+            companionPort: port
+        ) else {
+            companionDiagnostic = "Invalid Companion host: '\(input)'"
+            return
+        }
+        if let hostID = currentHost?.id {
+            UserDefaults.standard.set(input.trimmingCharacters(in: .whitespacesAndNewlines), forKey: companionOverrideKey(for: hostID))
+        }
+        companionBaseURL = url
+        resolvedCompanionURL = url
+        companionDiagnostic = nil
+        await refreshCompanionWindows()
+    }
+
     func probeCompanion() {
-        guard !isDemoMode, let baseURL = companionBaseURL else { return }
+        guard !isDemoMode else { return }
         Task { [weak self] in
             guard let self else { return }
-            if let status = await self.companion.fetchStatus(baseURL: baseURL) {
+            guard let baseURL = await self.resolveEffectiveCompanionBaseURL() else { return }
+            switch await self.companion.probeStatus(baseURL: baseURL) {
+            case .connected(let status):
                 self.companionStatus = status
+                self.companionDiagnostic = nil
                 await self.refreshCompanionWindows()
-            } else {
+            case .failed(let reason):
                 self.companionStatus = nil
+                self.companionDiagnostic = reason
             }
         }
     }
 
     func refreshCompanionWindows() async {
-        guard !isDemoMode, let baseURL = companionBaseURL else { return }
+        guard !isDemoMode else { return }
         isRefreshingWindows = true
         defer { isRefreshingWindows = false }
 
-        if let snap = await companion.fetchWindows(baseURL: baseURL) {
+        guard let baseURL = await resolveEffectiveCompanionBaseURL() else { return }
+        let (snap, errMsg) = await companion.fetchWindows(baseURL: baseURL)
+        if let snap {
             desktopSnapshot = snap
+            companionDiagnostic = nil
             companionStatus = CompanionStatus(
                 ok: true,
                 version: companionStatus?.version ?? "1.0.0",
                 sessionID: snap.sessionID,
-                hostName: companionStatus?.hostName ?? "",
+                hostName: companionStatus?.hostName ?? (currentHost?.name ?? ""),
                 capabilities: snap.capabilities
             )
             if focusedWindow == nil {
@@ -182,6 +255,9 @@ final class RemoteSessionController: ObservableObject {
                     }
                 }
             }
+        } else if let errMsg {
+            companionStatus = nil
+            companionDiagnostic = errMsg
         }
     }
 

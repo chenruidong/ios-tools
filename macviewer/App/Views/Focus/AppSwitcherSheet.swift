@@ -9,6 +9,7 @@ struct AppSwitcherSheet: View {
     let onDismiss: () -> Void
 
     @State private var searchText = ""
+    @State private var manualCompanionHost = ""
 
     private var filteredWindows: [RemoteWindowInfo] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -209,23 +210,64 @@ struct AppSwitcherSheet: View {
     }
 
     private var emptyOrFallbackView: some View {
-        VStack(spacing: 16) {
-            Image(systemName: controller.isCompanionAvailable ? "macwindow.badge.plus" : "sparkles.rectangle.stack")
-                .font(.system(size: 40))
-                .foregroundStyle(.secondary)
-            Text(controller.isCompanionAvailable ? "No Matching Windows" : "Mac Companion Not Connected")
-                .font(.headline)
-            Text(
-                controller.isCompanionAvailable
-                ? "Try clearing the search filter or refreshing."
-                : "Use the quick macOS shortcuts above, or install MacViewerCompanion on your Mac (port 8848) with a .ts.net hostname for live iOS window cards."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 28)
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: controller.isCompanionAvailable ? "macwindow.badge.plus" : "sparkles.rectangle.stack")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 24)
+                Text(controller.isCompanionAvailable ? "No Matching Windows" : "Mac Companion Not Connected")
+                    .font(.headline)
+
+                if let diag = controller.companionDiagnostic, !controller.isCompanionAvailable {
+                    Text(diag)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.horizontal, 20)
+                } else {
+                    Text(
+                        controller.isCompanionAvailable
+                        ? "Try clearing the search filter or refreshing."
+                        : "Use the quick macOS shortcuts above, or connect to your Mac's Tailscale .ts.net hostname on port 8848."
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                }
+
+                if !controller.isCompanionAvailable {
+                    VStack(spacing: 10) {
+                        TextField("macmini.tailxxxx.ts.net", text: $manualCompanionHost)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .padding(12)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Button {
+                            let target = manualCompanionHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !target.isEmpty else { return }
+                            Task { await controller.setManualCompanionHost(target) }
+                        } label: {
+                            Label("Connect Companion", systemImage: "bolt.horizontal.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(manualCompanionHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
     }
 }

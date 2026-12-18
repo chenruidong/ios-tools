@@ -1,8 +1,15 @@
+import Darwin
 import Foundation
 import UIKit
 
+enum CompanionProbeResult {
+    case connected(CompanionStatus)
+    case failed(String)
+}
+
 /// Zero-dependency HTTPS client for the optional MacViewerCompanion service over Tailscale Serve.
-/// Silently degrades when the companion is absent or unreachable.
+/// Includes automatic MagicDNS canonical/reverse lookup so short names (`macmini`) and Tailscale IPs
+/// (`100.x.y.z`) automatically discover `https://<name>.tailxxxx.ts.net:8848`.
 final class CompanionClient {
     private let session: URLSession
     private let decoder: JSONDecoder = {
@@ -14,19 +21,106 @@ final class CompanionClient {
 
     init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 3.5
-        cfg.timeoutIntervalForResource = 6.0
+        cfg.timeoutIntervalForRequest = 4.0
+        cfg.timeoutIntervalForResource = 7.0
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
         iconCache.countLimit = 128
     }
 
-    func fetchStatus(baseURL: URL) async -> CompanionStatus? {
-        await get(url: baseURL.appendingPathComponent("v1/status"), as: CompanionStatus.self)
+    /// Resolves a short MagicDNS name (`macmini`) or Tailscale IP (`100.x.y.z`) to its `.ts.net` FQDN
+    /// using Tailscale's MagicDNS resolver (`getaddrinfo` canonical name + `getnameinfo` PTR lookup).
+    static func discoverTailscaleFQDN(for host: String) async -> String? {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased().hasSuffix(".ts.net") {
+            return trimmed
+        }
+
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            var hints = addrinfo()
+            hints.ai_family = AF_UNSPEC
+            hints.ai_socktype = SOCK_STREAM
+            hints.ai_flags = AI_CANONNAME
+
+            var resultPtr: UnsafeMutablePointer<addrinfo>?
+            let rc = getaddrinfo(trimmed, nil, &hints, &resultPtr)
+            guard rc == 0, let first = resultPtr else { return nil }
+            defer { freeaddrinfo(first) }
+
+            // 1. Check canonical name from forward lookup (works for short MagicDNS names like "macmini")
+            if let cnamePtr = first.pointee.ai_canonname {
+                let cname = String(cString: cnamePtr).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                if cname.lowercased().hasSuffix(".ts.net") {
+                    return cname
+                }
+            }
+
+            // 2. Perform reverse PTR lookup on the resolved socket address (works for raw 100.x.y.z IPs!)
+            var curr: UnsafeMutablePointer<addrinfo>? = first
+            while let node = curr {
+                if let sa = node.pointee.ai_addr {
+                    var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    let ni = getnameinfo(
+                        sa,
+                        node.pointee.ai_addrlen,
+                        &hostBuf,
+                        socklen_t(hostBuf.count),
+                        nil,
+                        0,
+                        NI_NAMEREQD
+                    )
+                    if ni == 0 {
+                        let ptrName = String(cString: hostBuf).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                        if ptrName.lowercased().hasSuffix(".ts.net") {
+                            return ptrName
+                        }
+                    }
+                }
+                curr = node.pointee.ai_next
+            }
+            return nil
+        }.value
     }
 
-    func fetchWindows(baseURL: URL) async -> DesktopSnapshot? {
-        await get(url: baseURL.appendingPathComponent("v1/windows"), as: DesktopSnapshot.self)
+    func probeStatus(baseURL: URL) async -> CompanionProbeResult {
+        let url = baseURL.appendingPathComponent("v1/status")
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 4.0
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return .failed("Invalid HTTP response from \(baseURL.absoluteString)")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                return .failed("HTTP \(http.statusCode) from \(baseURL.absoluteString)")
+            }
+            let decoded = try decoder.decode(CompanionStatus.self, from: data)
+            return .connected(decoded)
+        } catch {
+            return .failed("\(baseURL.absoluteString): \(error.localizedDescription)")
+        }
+    }
+
+    func fetchWindows(baseURL: URL) async -> (DesktopSnapshot?, String?) {
+        let url = baseURL.appendingPathComponent("v1/windows")
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 4.0
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return (nil, "Invalid HTTP response")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                return (nil, "HTTP \(http.statusCode) from \(url.absoluteString)")
+            }
+            let snap = try decoder.decode(DesktopSnapshot.self, from: data)
+            return (snap, nil)
+        } catch {
+            return (nil, "\(url.absoluteString): \(error.localizedDescription)")
+        }
     }
 
     func focusWindow(baseURL: URL, id: UInt32) async -> FocusWindowResponse? {
@@ -47,7 +141,7 @@ final class CompanionClient {
         }
         let url = baseURL.appendingPathComponent("v1/icons/\(encoded)")
         var req = URLRequest(url: url)
-        req.timeoutInterval = 3.0
+        req.timeoutInterval = 3.5
         do {
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -61,25 +155,10 @@ final class CompanionClient {
         }
     }
 
-    private func get<T: Decodable>(url: URL, as type: T.Type) async -> T? {
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 3.0
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return nil
-            }
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            return nil
-        }
-    }
-
     private func post<T: Decodable>(url: URL, as type: T.Type) async -> T? {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 4.0
+        req.timeoutInterval = 4.5
         do {
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

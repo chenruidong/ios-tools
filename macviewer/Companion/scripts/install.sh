@@ -51,8 +51,16 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Stable ad-hoc signature with fixed designated identifier so TCC Accessibility trust sticks across restarts
-codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE" >/dev/null 2>&1 || true
+# Prefer an Apple Development certificate when present in Keychain so macOS TCC Accessibility
+# trust matches on Team + Bundle ID and survives rebuilds; fall back to ad-hoc signing otherwise.
+SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
+if [ -n "$SIGN_IDENTITY" ]; then
+  echo "Signing MacViewerCompanion.app with ${SIGN_IDENTITY}…"
+  codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE" >/dev/null 2>&1 || \
+    codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE" >/dev/null 2>&1 || true
+else
+  codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
 
 cat > "$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -76,6 +84,7 @@ cat > "$PLIST_PATH" <<EOF
 EOF
 
 launchctl bootout "gui/$UID/${PLIST_LABEL}" 2>/dev/null || true
+sleep 1
 launchctl bootstrap "gui/$UID" "$PLIST_PATH"
 sleep 1
 

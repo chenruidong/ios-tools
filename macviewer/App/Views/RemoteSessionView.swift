@@ -27,6 +27,9 @@ struct RemoteSessionView: View {
     @State private var zoomCommandToken = 0
     @State private var isHUDCollapsed = false
     @State private var activeSheet: FocusSheet?
+    @State private var dismissedLockOverlay = false
+    @State private var manualUnlockPassword = ""
+    @FocusState private var isUnlockFieldFocused: Bool
 
     private var isCompactPhone: Bool { sizeClass == .compact }
 
@@ -91,6 +94,9 @@ struct RemoteSessionView: View {
                 onPasteClipboard: { text in
                     controller.sendClipboardText(text, pasteOnMac: true)
                 },
+                onOpenDraftComposer: {
+                    activeSheet = .composer
+                },
                 onZoomPercentChanged: { pct in
                     controller.currentZoomPercent = pct
                 },
@@ -101,6 +107,10 @@ struct RemoteSessionView: View {
             .ignoresSafeArea()
 
             statusOverlay
+
+            if controller.isRFBConnected && controller.isRemoteScreenLocked && !dismissedLockOverlay {
+                lockScreenOverlay
+            }
 
             if isCompactPhone {
                 compactPhoneOverlay
@@ -116,15 +126,14 @@ struct RemoteSessionView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.9), in: Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.75))
                         .padding(.bottom, isCompactPhone ? 88 : 24)
                 }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .animation(.easeInOut(duration: 0.18), value: controller.statusToast)
                 .allowsHitTesting(false)
             }
         }
+        .transaction { $0.animation = nil }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .sheet(item: $activeSheet) { sheet in
@@ -169,9 +178,7 @@ struct RemoteSessionView: View {
                     controller: controller,
                     onSwitchToDirectKeyboard: {
                         activeSheet = nil
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            controller.isKeyboardVisible = true
-                        }
+                        controller.isKeyboardVisible = true
                     },
                     onDismiss: { activeSheet = nil }
                 )
@@ -318,14 +325,29 @@ struct RemoteSessionView: View {
                 }
             }
 
-            // 4. Native Draft Composer (with direct keyboard inside)
-            dockButton(title: "Type", systemImage: "keyboard", active: activeSheet == .composer || controller.isKeyboardVisible) {
+            // 4. Direct Regular iOS Keyboard (safe for passwords & terminals; Draft Composer is inside keyboard bar & More menu)
+            dockButton(title: "Type", systemImage: controller.isKeyboardVisible ? "keyboard.fill" : "keyboard", active: controller.isKeyboardVisible) {
                 controller.isTapToReadArmed = false
-                activeSheet = .composer
+                controller.isKeyboardVisible.toggle()
             }
 
             // 5. Desktop / Zoom / Mode Tools
             Menu {
+                if controller.hasSavedSessionPassword {
+                    Button {
+                        dismissedLockOverlay = false
+                        controller.unlockWithSavedPassword()
+                    } label: {
+                        Label("Unlock Mac (Saved Password)", systemImage: "lock.open")
+                    }
+                    Divider()
+                }
+                Button {
+                    controller.isTapToReadArmed = false
+                    activeSheet = .composer
+                } label: {
+                    Label("Draft & Send Text…", systemImage: "text.bubble")
+                }
                 if let win = controller.focusedWindow, let rect = controller.framebufferRect(for: win) {
                     Button {
                         issueZoomCommand(.frameRect(rect))
@@ -346,11 +368,6 @@ struct RemoteSessionView: View {
                         controller.interactionMode == .pan ? "Switch to Mouse Drag" : "Switch to Pan",
                         systemImage: controller.interactionMode == .pan ? "cursorarrow.motionlines" : "hand.draw"
                     )
-                }
-                Button {
-                    controller.isKeyboardVisible.toggle()
-                } label: {
-                    Label("Direct Live Keyboard", systemImage: "keyboard.badge.ellipsis")
                 }
                 Divider()
                 ForEach(DisplayScaleMode.allCases, id: \.self) { mode in
@@ -434,7 +451,7 @@ struct RemoteSessionView: View {
                 HStack {
                     Spacer()
                     Button {
-                        withAnimation(.spring(duration: 0.22)) { isHUDCollapsed = false }
+                        isHUDCollapsed = false
                     } label: {
                         HStack(spacing: 6) {
                             Circle().fill(statusColor).frame(width: 7, height: 7)
@@ -538,7 +555,7 @@ struct RemoteSessionView: View {
                     }
 
                     Button {
-                        withAnimation(.spring(duration: 0.22)) { isHUDCollapsed = true }
+                        isHUDCollapsed = true
                     } label: {
                         Image(systemName: "chevron.up")
                             .font(.caption.weight(.semibold))
@@ -557,6 +574,93 @@ struct RemoteSessionView: View {
         }
         .padding(.top, 8)
         .padding(.horizontal, 12)
+    }
+
+    // MARK: - Minimal Lock Screen Card (Auto-Unlock + Simple Name & Password)
+
+    private var lockScreenOverlay: some View {
+        ZStack {
+            Color(red: 0.05, green: 0.06, blue: 0.08)
+                .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                Text(host.name)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+
+                if controller.isAutoUnlocking {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(.white)
+                        Text("Unlocking…")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    .padding(.vertical, 8)
+                } else {
+                    if let err = controller.autoUnlockError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    SecureField("Password", text: $manualUnlockPassword)
+                        .textContentType(.password)
+                        .submitLabel(.go)
+                        .focused($isUnlockFieldFocused)
+                        .onSubmit {
+                            let pw = manualUnlockPassword
+                            manualUnlockPassword = ""
+                            controller.submitLockScreenPassword(pw)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(.white)
+
+                    Button {
+                        let pw = manualUnlockPassword
+                        manualUnlockPassword = ""
+                        controller.submitLockScreenPassword(pw)
+                    } label: {
+                        Text("Unlock")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(manualUnlockPassword.isEmpty)
+
+                    if controller.hasSavedSessionPassword {
+                        Button("Use Saved Password") {
+                            controller.unlockWithSavedPassword()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                    }
+
+                    Button("Show Mac Screen") {
+                        dismissedLockOverlay = true
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: 300)
+            .padding(24)
+            .onAppear {
+                if !controller.isAutoUnlocking {
+                    isUnlockFieldFocused = true
+                }
+            }
+            .onChange(of: controller.isAutoUnlocking) { _, unlocking in
+                if !unlocking && controller.isRemoteScreenLocked {
+                    isUnlockFieldFocused = true
+                }
+            }
+        }
     }
 
     // MARK: - Connecting / Error Overlay

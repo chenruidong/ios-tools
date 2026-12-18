@@ -148,9 +148,7 @@ struct WindowReaderSheet: View {
 
                     if presentationKind == .code {
                         Button {
-                            withAnimation {
-                                proxy.scrollTo("reader-bottom-anchor", anchor: .bottom)
-                            }
+                            proxy.scrollTo("reader-bottom-anchor", anchor: .bottom)
                         } label: {
                             Label("Latest", systemImage: "arrow.down")
                                 .font(.caption.weight(.semibold))

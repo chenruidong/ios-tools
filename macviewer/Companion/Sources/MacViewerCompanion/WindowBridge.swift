@@ -17,6 +17,17 @@ final class MacWindowBridge {
     private let maxVisitedNodes = 220
     private let maxTraversalDepth = 10
 
+    func isScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let flag = dict["CGSSessionScreenIsLocked"] as? Bool {
+            return flag
+        }
+        if let num = dict["CGSSessionScreenIsLocked"] as? NSNumber {
+            return num.boolValue
+        }
+        return false
+    }
+
     func status() -> CompanionStatus {
         let trusted = AXIsProcessTrusted()
         return CompanionStatus(
@@ -24,6 +35,7 @@ final class MacWindowBridge {
             version: "1.0.0",
             sessionID: sessionID,
             hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
+            screenLocked: isScreenLocked(),
             capabilities: CompanionCapabilities(
                 accessibilityTrusted: trusted,
                 supportsWindowFocus: trusted,
@@ -110,6 +122,7 @@ final class MacWindowBridge {
         return DesktopSnapshot(
             sessionID: sessionID,
             revision: rev,
+            screenLocked: isScreenLocked(),
             displays: displays,
             windows: windows,
             capabilities: CompanionCapabilities(

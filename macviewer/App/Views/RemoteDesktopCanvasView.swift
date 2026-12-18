@@ -30,6 +30,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     let onTextInput: (String, [UInt32]) -> Void
     let onKeyTap: (UInt32, [UInt32]) -> Void
     let onPasteClipboard: (String) -> Void
+    let onOpenDraftComposer: () -> Void
     let onZoomPercentChanged: (Int) -> Void
     let onVisibleRemoteRectChanged: (CGRect) -> Void
 
@@ -45,6 +46,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         view.onTextInput = onTextInput
         view.onKeyTap = onKeyTap
         view.onPasteClipboard = onPasteClipboard
+        view.onOpenDraftComposer = onOpenDraftComposer
         view.onZoomPercentChanged = onZoomPercentChanged
         view.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
         view.preferredScaleMode = displayScaleMode
@@ -71,6 +73,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         uiView.onTextInput = onTextInput
         uiView.onKeyTap = onKeyTap
         uiView.onPasteClipboard = onPasteClipboard
+        uiView.onOpenDraftComposer = onOpenDraftComposer
         uiView.onZoomPercentChanged = onZoomPercentChanged
         uiView.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
         uiView.preferredScaleMode = displayScaleMode
@@ -85,13 +88,13 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
             context.coordinator.lastZoomCommandToken = zoomCommandToken
             switch cmd {
             case .applyMode(let mode):
-                uiView.applyScaleMode(mode, animated: true, recenter: true)
+                uiView.applyScaleMode(mode, animated: false, recenter: true)
             case .frameRect(let rect):
-                uiView.frameRemoteRect(rect, animated: true)
+                uiView.frameRemoteRect(rect, animated: false)
             case .zoomIn:
-                uiView.stepZoom(factor: 1.25, animated: true)
+                uiView.stepZoom(factor: 1.25, animated: false)
             case .zoomOut:
-                uiView.stepZoom(factor: 0.80, animated: true)
+                uiView.stepZoom(factor: 0.80, animated: false)
             }
         }
     }
@@ -118,6 +121,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     var onTextInput: ((String, [UInt32]) -> Void)?
     var onKeyTap: ((UInt32, [UInt32]) -> Void)?
     var onPasteClipboard: ((String) -> Void)?
+    var onOpenDraftComposer: (() -> Void)?
     var onKeyboardVisibilityChanged: ((Bool) -> Void)?
     var onZoomPercentChanged: ((Int) -> Void)?
     var onVisibleRemoteRectChanged: ((CGRect) -> Void)?
@@ -249,6 +253,11 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         keyboardInputView.onPasteClipboard = { [weak self] text in
             self?.onPasteClipboard?(text)
         }
+        keyboardInputView.onOpenDraftComposer = { [weak self] in
+            self?.setKeyboardVisible(false)
+            self?.onKeyboardVisibilityChanged?(false)
+            self?.onOpenDraftComposer?()
+        }
         keyboardInputView.onDismissRequested = { [weak self] in
             self?.setKeyboardVisible(false)
             self?.onKeyboardVisibilityChanged?(false)
@@ -368,24 +377,20 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
             }
         }
 
-        if animated {
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut], animations: apply)
-        } else {
-            apply()
-        }
+        apply()
         reportZoomPercent()
     }
 
     func stepZoom(factor: CGFloat, animated: Bool) {
         guard remoteSize.width > 0, remoteSize.height > 0, bounds.width > 0, bounds.height > 0 else { return }
         let clamped = max(scrollView.minimumZoomScale, min(scrollView.maximumZoomScale, scrollView.zoomScale * factor))
-        scrollView.setZoomScale(clamped, animated: animated)
+        scrollView.setZoomScale(clamped, animated: false)
         centerContent()
         reportZoomPercent()
         reportVisibleRemoteRect()
     }
 
-    /// Smoothly frames a specific Mac window rectangle cleanly on the iPhone/iPad screen.
+    /// Instantly frames a specific Mac window rectangle cleanly on the iPhone/iPad screen.
     func frameRemoteRect(_ targetRect: CGRect, animated: Bool) {
         guard remoteSize.width > 0, remoteSize.height > 0,
               bounds.width > 0, bounds.height > 0,
@@ -400,16 +405,9 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
             isCompactPhone: UIDevice.current.userInterfaceIdiom == .phone
         )
 
-        let apply = {
-            self.scrollView.zoomScale = placement.zoomScale
-            self.centerContent()
-            self.scrollView.contentOffset = placement.contentOffset
-        }
-        if animated {
-            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseInOut], animations: apply)
-        } else {
-            apply()
-        }
+        scrollView.zoomScale = placement.zoomScale
+        centerContent()
+        scrollView.contentOffset = placement.contentOffset
         reportZoomPercent()
         reportVisibleRemoteRect()
     }
@@ -521,20 +519,15 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     }
 
     private func showTapRipple(at viewPoint: CGPoint, color: UIColor = UIColor.systemBlue) {
-        let size: CGFloat = 28
+        let size: CGFloat = 20
         let ring = UIView(frame: CGRect(x: viewPoint.x - size / 2, y: viewPoint.y - size / 2, width: size, height: size))
         ring.layer.cornerRadius = size / 2
         ring.layer.borderWidth = 2.0
         ring.layer.borderColor = color.withAlphaComponent(0.9).cgColor
-        ring.backgroundColor = color.withAlphaComponent(0.18)
+        ring.backgroundColor = color.withAlphaComponent(0.22)
         ring.isUserInteractionEnabled = false
-        ring.transform = CGAffineTransform(scaleX: 0.45, y: 0.45)
         addSubview(ring)
-
-        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
-            ring.transform = CGAffineTransform(scaleX: 1.4, y: 1.4)
-            ring.alpha = 0
-        } completion: { _ in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
             ring.removeFromSuperview()
         }
     }
@@ -595,9 +588,9 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
                 width: zoomRectW,
                 height: zoomRectH
             )
-            scrollView.zoom(to: zoomRect, animated: true)
+            scrollView.zoom(to: zoomRect, animated: false)
         } else {
-            applyScaleMode(.fit, animated: true, recenter: false)
+            applyScaleMode(.fit, animated: false, recenter: false)
         }
     }
 
@@ -672,26 +665,22 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         let localEnd = convert(endFrame, from: nil)
         let overlap = max(0, bounds.maxY - localEnd.minY)
         keyboardBottomInset = overlap
-        UIView.animate(withDuration: 0.22) {
-            self.centerContent()
-            // Keep the last tapped remote text field visible above the keyboard on iPhone
-            if overlap > 80, let pt = self.lastTappedRemotePoint, self.remoteSize.width > 0 {
-                let visibleH = max(120, self.bounds.height - overlap)
-                let zoom = self.scrollView.zoomScale
-                let targetY = max(0, pt.y * zoom - visibleH * 0.45)
-                let maxY = max(0, self.scrollView.contentSize.height - visibleH)
-                var offset = self.scrollView.contentOffset
-                offset.y = min(maxY, targetY)
-                self.scrollView.contentOffset = offset
-            }
+        centerContent()
+        // Keep the last tapped remote text field visible above the keyboard on iPhone
+        if overlap > 80, let pt = lastTappedRemotePoint, remoteSize.width > 0 {
+            let visibleH = max(120, bounds.height - overlap)
+            let zoom = scrollView.zoomScale
+            let targetY = max(0, pt.y * zoom - visibleH * 0.45)
+            let maxY = max(0, scrollView.contentSize.height - visibleH)
+            var offset = scrollView.contentOffset
+            offset.y = min(maxY, targetY)
+            scrollView.contentOffset = offset
         }
     }
 
     @objc private func handleKeyboardWillHide(_ note: Notification) {
         keyboardBottomInset = 0
-        UIView.animate(withDuration: 0.22) {
-            self.centerContent()
-        }
+        centerContent()
         onKeyboardVisibilityChanged?(false)
     }
 }
@@ -702,6 +691,7 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
     var onTextInput: ((String, [UInt32]) -> Void)?
     var onKeyTap: ((UInt32, [UInt32]) -> Void)?
     var onPasteClipboard: ((String) -> Void)?
+    var onOpenDraftComposer: (() -> Void)?
     var onDismissRequested: (() -> Void)?
 
     private var activeModifiers: Set<UInt32> = []
@@ -737,6 +727,9 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
             if let text = UIPasteboard.general.string, !text.isEmpty {
                 self?.onPasteClipboard?(text)
             }
+        }
+        accessoryBar.onDraft = { [weak self] in
+            self?.onOpenDraftComposer?()
         }
         accessoryBar.onDismiss = { [weak self] in
             self?.onDismissRequested?()
@@ -827,6 +820,7 @@ final class RFBKeyboardAccessoryView: UIView {
     var onKeyTap: ((UInt32) -> Void)?
     var onModifierToggle: ((UInt32) -> Void)?
     var onPaste: (() -> Void)?
+    var onDraft: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     private var modifierButtons: [UInt32: UIButton] = [:]
@@ -872,6 +866,10 @@ final class RFBKeyboardAccessoryView: UIView {
         let pasteBtn = makeButton(title: "Paste", systemImage: nil, width: nil)
         pasteBtn.addAction(UIAction { [weak self] _ in self?.onPaste?() }, for: .touchUpInside)
         stack.addArrangedSubview(pasteBtn)
+
+        let draftBtn = makeButton(title: "Draft", systemImage: nil, width: nil)
+        draftBtn.addAction(UIAction { [weak self] _ in self?.onDraft?() }, for: .touchUpInside)
+        stack.addArrangedSubview(draftBtn)
 
         NSLayoutConstraint.activate([
             topBorder.topAnchor.constraint(equalTo: topAnchor),

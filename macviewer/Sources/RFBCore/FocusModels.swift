@@ -24,6 +24,7 @@ public struct CompanionStatus: Codable, Equatable, Sendable {
     public let version: String
     public let sessionID: String
     public let hostName: String
+    public let screenLocked: Bool
     public let capabilities: CompanionCapabilities
 
     public init(
@@ -31,13 +32,25 @@ public struct CompanionStatus: Codable, Equatable, Sendable {
         version: String,
         sessionID: String,
         hostName: String,
+        screenLocked: Bool = false,
         capabilities: CompanionCapabilities
     ) {
         self.ok = ok
         self.version = version
         self.sessionID = sessionID
         self.hostName = hostName
+        self.screenLocked = screenLocked
         self.capabilities = capabilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        version = try c.decode(String.self, forKey: .version)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        hostName = try c.decode(String.self, forKey: .hostName)
+        screenLocked = try c.decodeIfPresent(Bool.self, forKey: .screenLocked) ?? false
+        capabilities = try c.decode(CompanionCapabilities.self, forKey: .capabilities)
     }
 }
 
@@ -103,6 +116,7 @@ public struct RemoteWindowInfo: Codable, Identifiable, Equatable, Hashable, Send
 public struct DesktopSnapshot: Codable, Equatable, Sendable {
     public let sessionID: String
     public let revision: UInt64
+    public let screenLocked: Bool
     public let displays: [DesktopDisplayInfo]
     public let windows: [RemoteWindowInfo]
     public let capabilities: CompanionCapabilities
@@ -110,15 +124,27 @@ public struct DesktopSnapshot: Codable, Equatable, Sendable {
     public init(
         sessionID: String,
         revision: UInt64,
+        screenLocked: Bool = false,
         displays: [DesktopDisplayInfo],
         windows: [RemoteWindowInfo],
         capabilities: CompanionCapabilities
     ) {
         self.sessionID = sessionID
         self.revision = revision
+        self.screenLocked = screenLocked
         self.displays = displays
         self.windows = windows
         self.capabilities = capabilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        revision = try c.decode(UInt64.self, forKey: .revision)
+        screenLocked = try c.decodeIfPresent(Bool.self, forKey: .screenLocked) ?? false
+        displays = try c.decode([DesktopDisplayInfo].self, forKey: .displays)
+        windows = try c.decode([RemoteWindowInfo].self, forKey: .windows)
+        capabilities = try c.decode(CompanionCapabilities.self, forKey: .capabilities)
     }
 }
 

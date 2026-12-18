@@ -118,4 +118,22 @@ final class FocusCoreTests: XCTestCase {
             .code
         )
     }
+
+    func testCompanionStatusScreenLockedDecodingAndBackwardsCompatibility() throws {
+        let locked = CompanionStatus(
+            version: "1.0.0",
+            sessionID: "s1",
+            hostName: "Mac",
+            screenLocked: true,
+            capabilities: CompanionCapabilities(accessibilityTrusted: true, supportsWindowFocus: true, supportsTextExtraction: true)
+        )
+        let data = try JSONEncoder().encode(locked)
+        let decoded = try JSONDecoder().decode(CompanionStatus.self, from: data)
+        XCTAssertTrue(decoded.screenLocked)
+
+        // Legacy payload without screenLocked key must default to false
+        let legacyJSON = #"{"ok":true,"version":"1.0.0","sessionID":"s0","hostName":"Mac","capabilities":{"accessibilityTrusted":false,"supportsWindowFocus":false,"supportsTextExtraction":false}}"#
+        let legacyDecoded = try JSONDecoder().decode(CompanionStatus.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(legacyDecoded.screenLocked)
+    }
 }

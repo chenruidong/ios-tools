@@ -52,6 +52,9 @@ final class RemoteSessionController: ObservableObject {
     @Published private(set) var isRefreshingWindows: Bool = false
     @Published private(set) var companionDiagnostic: String?
     @Published private(set) var resolvedCompanionURL: URL?
+    @Published private(set) var isRemoteScreenLocked: Bool = false
+    @Published private(set) var isAutoUnlocking: Bool = false
+    @Published private(set) var autoUnlockError: String?
     @Published var activeReader: ReadWindowResponse?
     @Published private(set) var isLoadingReader: Bool = false
     @Published var isTapToReadArmed: Bool = false
@@ -62,14 +65,26 @@ final class RemoteSessionController: ObservableObject {
     private var lastReadTargetWindow: RemoteWindowInfo?
     private var lastReadTargetCrop: CGRect?
     private var activeReadTask: Task<Void, Never>?
+    private var autoUnlockTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var isDemoMode: Bool = false
+    private var sessionPassword: String = ""
+    private var hasAttemptedAutoUnlock: Bool = false
 
     private let client = RFBClient()
     private let companion = CompanionClient()
     private var lastConfig: RFBConnectionConfig?
     private var currentHost: MacHost?
     private var companionBaseURL: URL?
+
+    var hasSavedSessionPassword: Bool {
+        !sessionPassword.isEmpty
+    }
+
+    var isRFBConnected: Bool {
+        if case .connected = connectionState { return true }
+        return false
+    }
 
     var isCompanionAvailable: Bool {
         companionStatus?.ok == true
@@ -90,6 +105,7 @@ final class RemoteSessionController: ObservableObject {
                 self.connectionState = state
                 if case .connected(_, let w, let h) = state {
                     self.frameSize = CGSize(width: w, height: h)
+                    self.triggerAutoUnlockIfNeeded()
                 }
             }
         }
@@ -113,6 +129,11 @@ final class RemoteSessionController: ObservableObject {
     func connect(host: MacHost, password: String) {
         isDemoMode = false
         currentHost = host
+        sessionPassword = password
+        hasAttemptedAutoUnlock = false
+        isRemoteScreenLocked = false
+        isAutoUnlocking = false
+        autoUnlockError = nil
         let config = RFBConnectionConfig(
             host: host.host,
             port: host.port,
@@ -135,6 +156,8 @@ final class RemoteSessionController: ObservableObject {
 
     func reconnect() {
         guard let config = lastConfig else { return }
+        hasAttemptedAutoUnlock = false
+        autoUnlockError = nil
         client.connect(config: config)
         probeCompanion()
     }
@@ -142,7 +165,11 @@ final class RemoteSessionController: ObservableObject {
     func disconnect() {
         isKeyboardVisible = false
         activeReadTask?.cancel()
+        autoUnlockTask?.cancel()
         toastClearTask?.cancel()
+        sessionPassword = ""
+        isRemoteScreenLocked = false
+        isAutoUnlocking = false
         client.disconnect()
     }
 
@@ -216,11 +243,84 @@ final class RemoteSessionController: ObservableObject {
             switch await self.companion.probeStatus(baseURL: baseURL) {
             case .connected(let status):
                 self.companionStatus = status
+                self.isRemoteScreenLocked = status.screenLocked
                 self.companionDiagnostic = nil
+                self.triggerAutoUnlockIfNeeded()
                 await self.refreshCompanionWindows()
             case .failed(let reason):
                 self.companionStatus = nil
                 self.companionDiagnostic = reason
+            }
+        }
+    }
+
+    /// Safely auto-types the saved connection password ONLY when macOS WindowServer confirms
+    /// the screen is locked (`CGSSessionScreenIsLocked == true`), once per session.
+    private func triggerAutoUnlockIfNeeded() {
+        guard !isDemoMode,
+              isRFBConnected,
+              isRemoteScreenLocked,
+              !sessionPassword.isEmpty,
+              !hasAttemptedAutoUnlock else { return }
+        hasAttemptedAutoUnlock = true
+        submitLockScreenPassword(sessionPassword, isAutomatic: true)
+    }
+
+    func unlockWithSavedPassword() {
+        guard !sessionPassword.isEmpty else { return }
+        submitLockScreenPassword(sessionPassword, isAutomatic: false)
+    }
+
+    func submitLockScreenPassword(_ password: String, isAutomatic: Bool = false) {
+        guard !password.isEmpty, isRFBConnected else { return }
+        autoUnlockTask?.cancel()
+        isAutoUnlocking = true
+        autoUnlockError = nil
+
+        autoUnlockTask = Task { [weak self] in
+            guard let self else { return }
+            // Wake lock screen and let password field focus cleanly
+            if isAutomatic {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            self.client.sendKeyTap(keysym: RFBKeysym.shiftLeft)
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard !Task.isCancelled else { return }
+
+            // Type password directly as RFB keystrokes (never plaintext UI, never clipboard) + Return
+            self.client.sendText(password)
+            self.client.sendKeyTap(keysym: RFBKeysym.returnKey)
+
+            // Verify unlock status via Companion (poll twice briefly)
+            if let baseURL = await self.resolveEffectiveCompanionBaseURL() {
+                for delayNs in [UInt64(900_000_000), UInt64(1_100_000_000)] {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    guard !Task.isCancelled else { return }
+                    if case .connected(let st) = await self.companion.probeStatus(baseURL: baseURL) {
+                        self.companionStatus = st
+                        self.isRemoteScreenLocked = st.screenLocked
+                        if !st.screenLocked {
+                            self.isAutoUnlocking = false
+                            self.autoUnlockError = nil
+                            await self.refreshCompanionWindows()
+                            return
+                        }
+                    }
+                }
+                if !Task.isCancelled && self.isRemoteScreenLocked {
+                    self.isAutoUnlocking = false
+                    self.autoUnlockError = isAutomatic
+                        ? "Auto-unlock didn't complete. Enter password or retry."
+                        : "Still locked. Check password and try again."
+                }
+            } else {
+                // Without companion, we can't verify lock state; clear spinner after sending keys
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if !Task.isCancelled {
+                    self.isAutoUnlocking = false
+                    self.isRemoteScreenLocked = false
+                }
             }
         }
     }
@@ -234,12 +334,14 @@ final class RemoteSessionController: ObservableObject {
         let (snap, errMsg) = await companion.fetchWindows(baseURL: baseURL)
         if let snap {
             desktopSnapshot = snap
+            isRemoteScreenLocked = snap.screenLocked
             companionDiagnostic = nil
             companionStatus = CompanionStatus(
                 ok: true,
                 version: companionStatus?.version ?? "1.0.0",
                 sessionID: snap.sessionID,
                 hostName: companionStatus?.hostName ?? (currentHost?.name ?? ""),
+                screenLocked: snap.screenLocked,
                 capabilities: snap.capabilities
             )
             if focusedWindow == nil {

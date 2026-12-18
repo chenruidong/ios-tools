@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Darwin
 import Foundation
 import RFBCore
 
@@ -29,12 +30,29 @@ if promptAccessibility {
     fputs("Accessibility trusted: \(trusted)\n", stderr)
 }
 
-// Keep headless (accessory / no Dock icon) while enabling AppKit icon rendering & NSWorkspace
+// Keep headless (no Dock icon) while enabling AppKit icon rendering & NSWorkspace
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 
 let bridge = MacWindowBridge()
 let server = CompanionHTTPServer(port: port, bridge: bridge)
+
+// Graceful shutdown on SIGTERM / SIGINT so launchd restarts never race the listening socket
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+sigTermSource.setEventHandler {
+    server.stop()
+    exit(0)
+}
+sigTermSource.resume()
+
+let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+sigIntSource.setEventHandler {
+    server.stop()
+    exit(0)
+}
+sigIntSource.resume()
 
 do {
     try server.start()

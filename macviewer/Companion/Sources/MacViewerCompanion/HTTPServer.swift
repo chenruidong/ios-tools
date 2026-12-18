@@ -1,14 +1,17 @@
+import Darwin
 import Foundation
-import Network
 import RFBCore
 
-/// Minimal zero-dependency loopback HTTP/1.1 server over Network.framework.
-/// Designed to sit on 127.0.0.1:<port> behind Tailscale Serve.
+/// Minimal zero-dependency loopback HTTP/1.1 server using POSIX TCP with SO_REUSEADDR.
+/// Binds strictly to 127.0.0.1:<port> behind Tailscale Serve and restarts cleanly without EADDRINUSE.
 final class CompanionHTTPServer {
     private let port: UInt16
     private let bridge: MacWindowBridge
-    private let queue = DispatchQueue(label: "macviewer.companion.http", qos: .userInitiated)
-    private var listener: NWListener?
+    private let acceptQueue = DispatchQueue(label: "macviewer.companion.accept", qos: .userInitiated)
+    private let workerQueue = DispatchQueue(label: "macviewer.companion.worker", qos: .userInitiated, attributes: .concurrent)
+    private var serverFD: Int32 = -1
+    private var acceptSource: DispatchSourceRead?
+
     private let encoder: JSONEncoder = {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
@@ -21,78 +24,118 @@ final class CompanionHTTPServer {
     }
 
     func start() throws {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw NSError(domain: "MacViewerCompanion", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid port \(port)"])
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
-        params.allowLocalEndpointReuse = true
 
-        let listener = try NWListener(using: params)
-        listener.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                fputs("MacViewerCompanion listening on http://127.0.0.1:\(self.port)\n", stderr)
-            case .failed(let err):
-                fputs("MacViewerCompanion listener failed: \(err)\n", stderr)
-                exit(1)
-            default:
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0 else {
+            let err = errno
+            Darwin.close(fd)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+
+        guard Darwin.listen(fd, 64) == 0 else {
+            let err = errno
+            Darwin.close(fd)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        self.serverFD = fd
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
+        source.setEventHandler { [weak self] in
+            self?.acceptPending()
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        self.acceptSource = source
+        source.resume()
+        fputs("MacViewerCompanion listening on http://127.0.0.1:\(port)\n", stderr)
+    }
+
+    func stop() {
+        acceptSource?.cancel()
+        acceptSource = nil
+        serverFD = -1
+    }
+
+    private func acceptPending() {
+        while true {
+            var clientAddr = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.accept(serverFD, $0, &len)
+                }
+            }
+            if clientFD < 0 {
+                if errno == EWOULDBLOCK || errno == EAGAIN {
+                    break
+                }
+                continue
+            }
+
+            var yes: Int32 = 1
+            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var timeout = timeval(tv_sec: 3, tv_usec: 0)
+            setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+            workerQueue.async { [weak self] in
+                self?.handleClient(fd: clientFD)
+            }
+        }
+    }
+
+    private func handleClient(fd: Int32) {
+        defer { Darwin.close(fd) }
+
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let headerSep = Data("\r\n\r\n".utf8)
+
+        while buffer.count < 32_768 {
+            let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if n <= 0 { break }
+            buffer.append(contentsOf: chunk[0..<n])
+            if buffer.range(of: headerSep) != nil {
                 break
             }
         }
-        listener.newConnectionHandler = { [weak self] conn in
-            self?.handleConnection(conn)
+
+        guard let headerEnd = buffer.range(of: headerSep) else {
+            return
         }
-        self.listener = listener
-        listener.start(queue: queue)
+        let headerData = Data(buffer[..<headerEnd.lowerBound])
+        dispatchRequest(headerData: headerData, fd: fd)
     }
 
-    private func handleConnection(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        receiveRequest(on: connection, buffer: Data())
-    }
-
-    private func receiveRequest(on connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
-            guard let self else {
-                connection.cancel()
-                return
-            }
-            if error != nil {
-                connection.cancel()
-                return
-            }
-            var acc = buffer
-            if let data {
-                acc.append(data)
-            }
-            if acc.count > 32_768 {
-                self.sendResponse(status: "413 Payload Too Large", contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"too_large\"}".utf8), on: connection)
-                return
-            }
-
-            if let headerEnd = acc.range(of: Data("\r\n\r\n".utf8)) {
-                let headerData = acc[..<headerEnd.lowerBound]
-                self.dispatchRequest(headerData: Data(headerData), on: connection)
-                return
-            }
-
-            if isComplete {
-                connection.cancel()
-            } else {
-                self.receiveRequest(on: connection, buffer: acc)
-            }
-        }
-    }
-
-    private func dispatchRequest(headerData: Data, on connection: NWConnection) {
+    private func dispatchRequest(headerData: Data, fd: Int32) {
         guard let headerText = String(data: headerData, encoding: .utf8) else {
-            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "invalid_headers"], on: connection)
+            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "invalid_headers"], fd: fd)
             return
         }
         let lines = headerText.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else {
-            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "empty_request"], on: connection)
+            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "empty_request"], fd: fd)
             return
         }
 
@@ -107,29 +150,26 @@ final class CompanionHTTPServer {
             }
         }
         if !isAllowedHost(hostHeader) {
-            sendJSON(status: "403 Forbidden", payload: ["ok": false, "error": "disallowed_host"], on: connection)
+            sendJSON(status: "403 Forbidden", payload: ["ok": false, "error": "disallowed_host"], fd: fd)
             return
         }
 
         let parts = requestLine.split(separator: " ")
         guard parts.count >= 2 else {
-            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "malformed_request_line"], on: connection)
+            sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "malformed_request_line"], fd: fd)
             return
         }
         let method = String(parts[0])
         let rawPath = String(parts[1])
         let path = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
 
-        // Route requests cleanly
         if method == "GET" && (path == "/" || path == "/healthz" || path == "/v1/status") {
-            let status = bridge.status()
-            sendCodable(status, on: connection)
+            sendCodable(bridge.status(), fd: fd)
             return
         }
 
         if method == "GET" && path == "/v1/windows" {
-            let snap = bridge.snapshot()
-            sendCodable(snap, on: connection)
+            sendCodable(bridge.snapshot(), fd: fd)
             return
         }
 
@@ -142,10 +182,10 @@ final class CompanionHTTPServer {
                     contentType: "image/png",
                     extraHeaders: ["Cache-Control": "public, max-age=3600"],
                     body: png,
-                    on: connection
+                    fd: fd
                 )
             } else {
-                sendJSON(status: "404 Not Found", payload: ["ok": false, "error": "icon_not_found"], on: connection)
+                sendJSON(status: "404 Not Found", payload: ["ok": false, "error": "icon_not_found"], fd: fd)
             }
             return
         }
@@ -155,19 +195,17 @@ final class CompanionHTTPServer {
             if rest.count == 2, let winID = UInt32(rest[0]) {
                 let action = String(rest[1])
                 if action == "focus" {
-                    let result = bridge.focusWindow(cgWindowID: winID)
-                    sendCodable(result, on: connection)
+                    sendCodable(bridge.focusWindow(cgWindowID: winID), fd: fd)
                     return
                 }
                 if action == "read" {
-                    let result = bridge.readWindow(cgWindowID: winID)
-                    sendCodable(result, on: connection)
+                    sendCodable(bridge.readWindow(cgWindowID: winID), fd: fd)
                     return
                 }
             }
         }
 
-        sendJSON(status: "404 Not Found", payload: ["ok": false, "error": "not_found"], on: connection)
+        sendJSON(status: "404 Not Found", payload: ["ok": false, "error": "not_found"], fd: fd)
     }
 
     private func isAllowedHost(_ hostHeader: String) -> Bool {
@@ -176,24 +214,21 @@ final class CompanionHTTPServer {
         if hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "[::1]" {
             return true
         }
-        if hostOnly.hasSuffix(".ts.net") {
-            return true
-        }
-        return false
+        return hostOnly.hasSuffix(".ts.net")
     }
 
-    private func sendCodable<T: Encodable>(_ value: T, on connection: NWConnection) {
+    private func sendCodable<T: Encodable>(_ value: T, fd: Int32) {
         do {
             let data = try encoder.encode(value)
-            sendResponse(status: "200 OK", contentType: "application/json; charset=utf-8", body: data, on: connection)
+            sendResponse(status: "200 OK", contentType: "application/json; charset=utf-8", body: data, fd: fd)
         } catch {
-            sendJSON(status: "500 Internal Server Error", payload: ["ok": false, "error": "encode_failed"], on: connection)
+            sendJSON(status: "500 Internal Server Error", payload: ["ok": false, "error": "encode_failed"], fd: fd)
         }
     }
 
-    private func sendJSON(status: String, payload: [String: Any], on connection: NWConnection) {
+    private func sendJSON(status: String, payload: [String: Any], fd: Int32) {
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
-        sendResponse(status: status, contentType: "application/json; charset=utf-8", body: data, on: connection)
+        sendResponse(status: status, contentType: "application/json; charset=utf-8", body: data, fd: fd)
     }
 
     private func sendResponse(
@@ -201,7 +236,7 @@ final class CompanionHTTPServer {
         contentType: String,
         extraHeaders: [String: String] = [:],
         body: Data,
-        on connection: NWConnection
+        fd: Int32
     ) {
         var header = "HTTP/1.1 \(status)\r\n"
         header += "Content-Type: \(contentType)\r\n"
@@ -213,8 +248,15 @@ final class CompanionHTTPServer {
         header += "\r\n"
         var response = Data(header.utf8)
         response.append(body)
-        connection.send(content: response, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+
+        response.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var totalSent = 0
+            while totalSent < response.count {
+                let sent = Darwin.send(fd, base.advanced(by: totalSent), response.count - totalSent, 0)
+                if sent <= 0 { break }
+                totalSent += sent
+            }
+        }
     }
 }

@@ -8,17 +8,20 @@ public struct CompanionCapabilities: Codable, Equatable, Sendable {
     public let supportsWindowFocus: Bool
     public let supportsTextExtraction: Bool
     public let supportsPTY: Bool
+    public let supportsWindowControls: Bool
 
     public init(
         accessibilityTrusted: Bool,
         supportsWindowFocus: Bool,
         supportsTextExtraction: Bool,
-        supportsPTY: Bool = false
+        supportsPTY: Bool = false,
+        supportsWindowControls: Bool = false
     ) {
         self.accessibilityTrusted = accessibilityTrusted
         self.supportsWindowFocus = supportsWindowFocus
         self.supportsTextExtraction = supportsTextExtraction
         self.supportsPTY = supportsPTY
+        self.supportsWindowControls = supportsWindowControls
     }
 
     public init(from decoder: Decoder) throws {
@@ -27,6 +30,7 @@ public struct CompanionCapabilities: Codable, Equatable, Sendable {
         supportsWindowFocus = try c.decode(Bool.self, forKey: .supportsWindowFocus)
         supportsTextExtraction = try c.decode(Bool.self, forKey: .supportsTextExtraction)
         supportsPTY = try c.decodeIfPresent(Bool.self, forKey: .supportsPTY) ?? false
+        supportsWindowControls = try c.decodeIfPresent(Bool.self, forKey: .supportsWindowControls) ?? false
     }
 }
 

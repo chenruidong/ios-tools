@@ -12,6 +12,7 @@ enum WindowOpenAction {
 struct AppSwitcherSheet: View {
     @ObservedObject var controller: RemoteSessionController
     let onSelectWindow: (RemoteWindowInfo, WindowOpenAction) -> Void
+    let onCloseWindow: (RemoteWindowInfo) -> Void
     let onDismiss: () -> Void
 
     @State private var searchText = ""
@@ -167,20 +168,8 @@ struct AppSwitcherSheet: View {
 
             Spacer(minLength: 4)
 
-            // Direct action pill: Terminal apps open Live Terminal Mode (with subtle Screen fallback); other apps offer Read
+            // Direct action pill: Terminal apps open Live Terminal Mode (with Show Mac Screen inside ... menu); other apps offer Read
             if window.isTerminalApp {
-                Button {
-                    onSelectWindow(window, .frameLive)
-                } label: {
-                    Image(systemName: "macwindow")
-                        .font(.caption.weight(.semibold))
-                        .padding(8)
-                        .background(Color.secondary.opacity(0.14), in: Circle())
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Show raw Mac screen for \(window.appName)")
-
                 Button {
                     onSelectWindow(window, .openTerminal)
                 } label: {
@@ -190,7 +179,7 @@ struct AppSwitcherSheet: View {
                         Text("Shell")
                             .font(.caption.weight(.semibold))
                     }
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(Color.green.opacity(0.18), in: Capsule())
                     .foregroundStyle(.green)
@@ -215,6 +204,19 @@ struct AppSwitcherSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Read text in \(window.appName)")
             }
+
+            // 1-tap Close button to dismiss distracting windows without switching to them
+            Button {
+                onCloseWindow(window)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.red)
+                    .frame(width: 30, height: 30)
+                    .background(Color.red.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close \(window.appName) window")
         }
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))

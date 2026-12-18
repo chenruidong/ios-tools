@@ -4,12 +4,14 @@ private enum FocusSheet: Identifiable {
     case apps
     case reader
     case composer
+    case controls
 
     var id: Int {
         switch self {
         case .apps: return 1
         case .reader: return 2
         case .composer: return 3
+        case .controls: return 4
         }
     }
 }
@@ -60,7 +62,7 @@ struct RemoteSessionView: View {
                 interactionMode: controller.interactionMode,
                 displayScaleMode: controller.displayScaleMode,
                 isTapToReadArmed: controller.isTapToReadArmed,
-                bottomChromeInset: isCompactPhone ? 84 : 0,
+                bottomChromeInset: isCompactPhone ? 132 : 0,
                 isKeyboardVisible: $controller.isKeyboardVisible,
                 zoomCommand: zoomCommand,
                 zoomCommandToken: zoomCommandToken,
@@ -103,9 +105,20 @@ struct RemoteSessionView: View {
                 },
                 onVisibleRemoteRectChanged: { rect in
                     controller.lastVisibleRemoteRect = rect
+                },
+                onRemoteContentFrameChanged: { frame in
+                    controller.remoteContentFrame = frame
                 }
             )
             .ignoresSafeArea()
+
+            // On-demand floating thumb-sized control pills directly over the front Mac window
+            if controller.isFloatingControlsVisible && !controller.isKeyboardVisible && !controller.isRemoteScreenLocked {
+                FloatingControlsOverlayView(
+                    controller: controller,
+                    onOpenControlsSheet: { activeSheet = .controls }
+                )
+            }
 
             statusOverlay
 
@@ -129,7 +142,7 @@ struct RemoteSessionView: View {
                         .padding(.vertical, 8)
                         .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.9), in: Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.75))
-                        .padding(.bottom, isCompactPhone ? 88 : 24)
+                        .padding(.bottom, isCompactPhone ? 138 : 24)
                 }
                 .allowsHitTesting(false)
             }
@@ -163,6 +176,9 @@ struct RemoteSessionView: View {
                             }
                         }
                     },
+                    onCloseWindow: { window in
+                        controller.closeWindowFromSwitcher(window)
+                    },
                     onDismiss: { activeSheet = nil }
                 )
 
@@ -187,6 +203,15 @@ struct RemoteSessionView: View {
                     onSwitchToDirectKeyboard: {
                         activeSheet = nil
                         controller.isKeyboardVisible = true
+                    },
+                    onDismiss: { activeSheet = nil }
+                )
+
+            case .controls:
+                WindowControlsSheet(
+                    controller: controller,
+                    onToggleFloatingPills: {
+                        controller.isFloatingControlsVisible.toggle()
                     },
                     onDismiss: { activeSheet = nil }
                 )
@@ -215,6 +240,8 @@ struct RemoteSessionView: View {
                 controller.loadDemoPreviewFrame()
                 if initialDemoSheet == "apps" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .apps }
+                } else if initialDemoSheet == "controls" {
+                    controller.loadDemoControlsPreview()
                 } else if initialDemoSheet == "terminal" {
                     controller.loadDemoTerminalMode()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { isTerminalModePresented = true }
@@ -319,13 +346,141 @@ struct RemoteSessionView: View {
 
             Spacer()
 
-            // Thumb-zone bottom Focus Dock (hidden while raw iOS keyboard is open)
+            // Thumb-zone Hybrid Window Controls Rail + Focus Dock (hidden while raw iOS keyboard is open)
             if !controller.isKeyboardVisible {
-                phoneFocusDock
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
+                VStack(spacing: 6) {
+                    activeWindowControlRail
+                    phoneFocusDock
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             }
         }
+    }
+
+    private var activeWindowControlRail: some View {
+        let controls = controller.railWindowControls
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(controls) { control in
+                    Button {
+                        controller.performControlAction(control)
+                    } label: {
+                        HStack(spacing: 4) {
+                            if let icon = railIcon(for: control) {
+                                Image(systemName: icon)
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            Text(railLabel(for: control))
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(railForeground(for: control))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(railBackground(for: control), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(railBorder(for: control), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Quick sheet opener for all controls & search
+                Button {
+                    activeSheet = .controls
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("All")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("All window controls")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.84), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    controller.hasBlockingDialogInFront ? Color.accentColor.opacity(0.55) : .white.opacity(0.16),
+                    lineWidth: controller.hasBlockingDialogInFront ? 1.1 : 0.75
+                )
+        )
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+    }
+
+    private func railLabel(for control: WindowControlInfo) -> String {
+        if control.category == .toggle, let on = control.boolValue {
+            return "\(control.compactLabel): \(on ? "ON" : "OFF")"
+        }
+        return control.compactLabel
+    }
+
+    private func railIcon(for control: WindowControlInfo) -> String? {
+        switch control.id {
+        case "chrome:close", "synthetic:close": return "xmark"
+        case "chrome:minimize", "synthetic:minimize": return "minus"
+        case "chrome:zoom": return "arrow.up.left.and.arrow.down.right"
+        default:
+            if control.category == .toggle {
+                return (control.boolValue == true) ? "checkmark.circle.fill" : "circle"
+            }
+            return nil
+        }
+    }
+
+    private func railBackground(for control: WindowControlInfo) -> Color {
+        if control.isDestructive || control.id == "chrome:close" || control.id == "synthetic:close" {
+            return Color.red.opacity(0.24)
+        }
+        if control.id == "chrome:minimize" || control.id == "synthetic:minimize" {
+            return Color.orange.opacity(0.20)
+        }
+        if control.id == "chrome:zoom" {
+            return Color.green.opacity(0.20)
+        }
+        if control.isPrimary {
+            return Color.accentColor.opacity(0.90)
+        }
+        if control.category == .toggle, control.boolValue == true {
+            return Color.green.opacity(0.24)
+        }
+        return .white.opacity(0.13)
+    }
+
+    private func railForeground(for control: WindowControlInfo) -> Color {
+        if control.isDestructive || control.id == "chrome:close" || control.id == "synthetic:close" {
+            return Color(red: 1.0, green: 0.72, blue: 0.72)
+        }
+        if control.id == "chrome:minimize" || control.id == "synthetic:minimize" {
+            return Color(red: 1.0, green: 0.84, blue: 0.56)
+        }
+        if control.id == "chrome:zoom" {
+            return Color(red: 0.65, green: 0.96, blue: 0.76)
+        }
+        return .white
+    }
+
+    private func railBorder(for control: WindowControlInfo) -> Color {
+        if control.isDestructive || control.id == "chrome:close" || control.id == "synthetic:close" {
+            return Color.red.opacity(0.45)
+        }
+        if control.isPrimary {
+            return .white.opacity(0.45)
+        }
+        return .white.opacity(0.16)
     }
 
     private var phoneFocusDock: some View {
@@ -367,14 +522,41 @@ struct RemoteSessionView: View {
                 }
             }
 
-            // 4. Direct Regular iOS Keyboard (safe for passwords & terminals; Draft Composer is inside keyboard bar & More menu)
-            dockButton(title: "Type", systemImage: controller.isKeyboardVisible ? "keyboard.fill" : "keyboard", active: controller.isKeyboardVisible) {
+            // 4. Hybrid Floating Controls Toggle (toggles enlarged pills directly on the front Mac window)
+            dockButton(
+                title: controller.isFloatingControlsVisible ? "Pills: ON" : "Controls",
+                systemImage: controller.isFloatingControlsVisible ? "slider.horizontal.below.square.filled.and.square" : "slider.horizontal.3",
+                active: controller.isFloatingControlsVisible,
+                tint: .accentColor
+            ) {
                 controller.isTapToReadArmed = false
-                controller.isKeyboardVisible.toggle()
+                controller.isFloatingControlsVisible.toggle()
+                if controller.isFloatingControlsVisible {
+                    Task { await controller.refreshActiveWindowControls() }
+                }
             }
 
-            // 5. Desktop / Zoom / Mode Tools
+            // 5. Type / Desktop / Zoom / Mode Tools
             Menu {
+                Button {
+                    controller.isTapToReadArmed = false
+                    controller.isKeyboardVisible.toggle()
+                } label: {
+                    Label(controller.isKeyboardVisible ? "Hide Keyboard" : "Keyboard (Type)", systemImage: "keyboard")
+                }
+                Button {
+                    controller.isTapToReadArmed = false
+                    activeSheet = .composer
+                } label: {
+                    Label("Draft & Send Text…", systemImage: "text.bubble")
+                }
+                Button {
+                    controller.isTapToReadArmed = false
+                    activeSheet = .controls
+                } label: {
+                    Label("All Window Controls…", systemImage: "slider.horizontal.3")
+                }
+                Divider()
                 if controller.hasSavedSessionPassword {
                     Button {
                         dismissedLockOverlay = false
@@ -383,12 +565,6 @@ struct RemoteSessionView: View {
                         Label("Unlock Mac (Saved Password)", systemImage: "lock.open")
                     }
                     Divider()
-                }
-                Button {
-                    controller.isTapToReadArmed = false
-                    activeSheet = .composer
-                } label: {
-                    Label("Draft & Send Text…", systemImage: "text.bubble")
                 }
                 if let win = controller.focusedWindow, let rect = controller.framebufferRect(for: win) {
                     Button {

@@ -10,7 +10,7 @@
 #   macviewer-helper uninstall      # stop LaunchAgent, unpublish Tailscale Serve, remove app bundle
 set -euo pipefail
 
-HELPER_VERSION="1.4.2"
+HELPER_VERSION="1.5.0"
 PORT="${PORT:-8848}"
 PLIST_LABEL="local.macviewer-companion"
 INSTALL_DIR="$HOME/Library/Application Support/MacViewerCompanion"
@@ -139,7 +139,7 @@ install_app_and_service() {
   <key>CFBundleName</key><string>MacViewerCompanion</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${HELPER_VERSION}</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
@@ -182,7 +182,17 @@ EOF
   sleep 1
 
   echo "Checking loopback health on 127.0.0.1:${PORT}…"
-  curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null
+  local healthy=false
+  for _ in 1 2 3 4 5 6 7 8; do
+    if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+      healthy=true
+      break
+    fi
+    sleep 0.5
+  done
+  if [ "$healthy" = false ]; then
+    curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null
+  fi
 
   local ts_bin
   if ts_bin="$(find_tailscale)"; then

@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 import RFBCore
 
-let companionVersion = "1.4.2"
+let companionVersion = "1.5.0"
 var port: UInt16 = CompanionEndpointResolver.defaultPort
 var promptAccessibility = false
 var checkAccessibilityOnly = false

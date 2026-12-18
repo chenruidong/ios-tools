@@ -249,16 +249,32 @@ final class CompanionHTTPServer {
             return
         }
 
-        if method == "POST" && path.hasPrefix("/v1/windows/") {
+        if (method == "GET" || method == "POST") && path.hasPrefix("/v1/windows/") {
             let rest = path.dropFirst("/v1/windows/".count).split(separator: "/")
             if rest.count == 2, let winID = UInt32(rest[0]) {
                 let action = String(rest[1])
-                if action == "focus" {
+                if method == "GET" && action == "controls" {
+                    sendCodable(bridge.windowControls(cgWindowID: winID), fd: fd)
+                    return
+                }
+                if method == "POST" && action == "focus" {
                     sendCodable(bridge.focusWindow(cgWindowID: winID), fd: fd)
                     return
                 }
-                if action == "read" {
+                if method == "POST" && action == "read" {
                     sendCodable(bridge.readWindow(cgWindowID: winID), fd: fd)
+                    return
+                }
+                if method == "POST" && action == "close" {
+                    sendCodable(bridge.performWindowAction(cgWindowID: winID, controlID: "chrome:close"), fd: fd)
+                    return
+                }
+                if method == "POST" && action == "action" {
+                    guard let req = try? decoder.decode(WindowControlActionRequest.self, from: bodyData) else {
+                        sendJSON(status: "400 Bad Request", payload: ["ok": false, "error": "invalid_action_body"], fd: fd)
+                        return
+                    }
+                    sendCodable(bridge.performWindowAction(cgWindowID: winID, controlID: req.controlID), fd: fd)
                     return
                 }
             }

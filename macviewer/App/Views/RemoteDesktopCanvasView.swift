@@ -33,6 +33,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     let onOpenDraftComposer: () -> Void
     let onZoomPercentChanged: (Int) -> Void
     let onVisibleRemoteRectChanged: (CGRect) -> Void
+    let onRemoteContentFrameChanged: (CGRect) -> Void
 
     func makeUIView(context: Context) -> RemoteDesktopContainerView {
         let view = RemoteDesktopContainerView()
@@ -49,6 +50,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         view.onOpenDraftComposer = onOpenDraftComposer
         view.onZoomPercentChanged = onZoomPercentChanged
         view.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
+        view.onRemoteContentFrameChanged = onRemoteContentFrameChanged
         view.preferredScaleMode = displayScaleMode
         view.isTapToReadArmed = isTapToReadArmed
         view.bottomChromeInset = bottomChromeInset
@@ -76,6 +78,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         uiView.onOpenDraftComposer = onOpenDraftComposer
         uiView.onZoomPercentChanged = onZoomPercentChanged
         uiView.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
+        uiView.onRemoteContentFrameChanged = onRemoteContentFrameChanged
         uiView.preferredScaleMode = displayScaleMode
         uiView.isTapToReadArmed = isTapToReadArmed
         uiView.bottomChromeInset = bottomChromeInset
@@ -125,6 +128,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     var onKeyboardVisibilityChanged: ((Bool) -> Void)?
     var onZoomPercentChanged: ((Int) -> Void)?
     var onVisibleRemoteRectChanged: ((CGRect) -> Void)?
+    var onRemoteContentFrameChanged: ((CGRect) -> Void)?
     var preferredScaleMode: DisplayScaleMode = .readable
     var isTapToReadArmed: Bool = false
     var bottomChromeInset: CGFloat = 0
@@ -497,9 +501,11 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         guard remoteSize.width > 0, remoteSize.height > 0, scrollView.zoomScale > 0 else { return }
         let visibleInScreen = scrollView.convert(scrollView.bounds, to: screenView)
         let clamped = visibleInScreen.intersection(CGRect(origin: .zero, size: remoteSize))
+        let contentFrame = screenView.convert(CGRect(origin: .zero, size: remoteSize), to: self)
         guard !clamped.isNull else { return }
         DispatchQueue.main.async { [weak self] in
             self?.onVisibleRemoteRectChanged?(clamped)
+            self?.onRemoteContentFrameChanged?(contentFrame)
         }
     }
 

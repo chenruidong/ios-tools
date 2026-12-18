@@ -60,6 +60,13 @@ final class RemoteSessionController: ObservableObject {
     @Published var isTapToReadArmed: Bool = false
     @Published var statusToast: String?
     @Published var lastVisibleRemoteRect: CGRect = .zero
+    @Published var remoteContentFrame: CGRect = .zero
+
+    // MARK: - Focus Controls State (MacViewer 1.5.0 Hybrid Controls)
+
+    @Published private(set) var activeWindowControls: WindowControlsResponse?
+    @Published private(set) var isLoadingControls: Bool = false
+    @Published var isFloatingControlsVisible: Bool = false
 
     // MARK: - Live Terminal Mode State
 
@@ -356,8 +363,12 @@ final class RemoteSessionController: ObservableObject {
                 screenLocked: snap.screenLocked,
                 capabilities: snap.capabilities
             )
-            if focusedWindow == nil {
-                focusedWindow = snap.windows.first(where: \.isFocused) ?? snap.windows.first
+            if let active = snap.windows.first(where: \.isFocused) {
+                focusedWindow = active
+            } else if let current = focusedWindow, !snap.windows.contains(where: { $0.id == current.id }) {
+                focusedWindow = snap.windows.first
+            } else if focusedWindow == nil {
+                focusedWindow = snap.windows.first
             }
             // Fetch missing app icons lazily in parallel
             let bundleIDs = Set(snap.windows.compactMap(\.bundleID)).filter { appIcons[$0] == nil }
@@ -368,6 +379,9 @@ final class RemoteSessionController: ObservableObject {
                         self.appIcons[bundleID] = icon
                     }
                 }
+            }
+            Task { [weak self] in
+                await self?.refreshActiveWindowControls()
             }
         } else if let errMsg {
             companionStatus = nil
@@ -381,6 +395,257 @@ final class RemoteSessionController: ObservableObject {
             displays: desktopSnapshot?.displays ?? [],
             framebufferSize: frameSize
         )
+    }
+
+    func framebufferRect(forDesktopBounds bounds: CGRect) -> CGRect? {
+        DesktopCoordinateMap.framebufferRect(
+            for: bounds,
+            displays: desktopSnapshot?.displays ?? [],
+            framebufferSize: frameSize
+        )
+    }
+
+    // MARK: - Focus Controls (MacViewer 1.5.0 Hybrid Rail + Floating Pills + Apps Close)
+
+    /// Ranked controls for the current front window; falls back to reliable keyboard chrome
+    /// (`Close ⌘W`, `Min ⌘M`, `Esc`) when Companion AX controls aren't available.
+    var effectiveWindowControls: [WindowControlInfo] {
+        if let resp = activeWindowControls, resp.ok, !resp.controls.isEmpty {
+            return resp.controls
+        }
+        return [
+            WindowControlInfo(id: "synthetic:close", title: "Close", role: "AXCloseButton", category: .windowChrome, bounds: .zero, isDestructive: true),
+            WindowControlInfo(id: "synthetic:minimize", title: "Min", role: "AXMinimizeButton", category: .windowChrome, bounds: .zero),
+            WindowControlInfo(id: "synthetic:escape", title: "Esc", role: "AXButton", category: .action, bounds: .zero)
+        ]
+    }
+
+    var railWindowControls: [WindowControlInfo] {
+        WindowControlRanker.railControls(from: effectiveWindowControls, maxDynamic: 5)
+    }
+
+    var overlayWindowControls: [WindowControlInfo] {
+        WindowControlRanker.overlayControls(from: effectiveWindowControls, maxCount: 7)
+    }
+
+    var hasBlockingDialogInFront: Bool {
+        activeWindowControls?.hasBlockingDialog == true
+    }
+
+    func refreshActiveWindowControls() async {
+        guard !isDemoMode else { return }
+        guard let win = focusedWindow,
+              let baseURL = await resolveEffectiveCompanionBaseURL(),
+              isCompanionAccessibilityTrusted else {
+            return
+        }
+        isLoadingControls = true
+        defer { isLoadingControls = false }
+
+        if let resp = await companion.fetchWindowControls(baseURL: baseURL, id: win.id), resp.ok {
+            activeWindowControls = resp
+        }
+    }
+
+    func performControlAction(_ control: WindowControlInfo) {
+        if isDemoMode {
+            handleDemoControlAction(control)
+            return
+        }
+
+        // Handle synthetic keyboard fallbacks directly via RFB
+        if control.isSyntheticFallback {
+            switch control.id {
+            case "synthetic:close":
+                sendKeyCombo(modifiers: [RFBKeysym.commandLeft], keysym: UInt32(Character("w").asciiValue!))
+                showToast("Closed window (⌘W)")
+            case "synthetic:minimize":
+                sendKeyCombo(modifiers: [RFBKeysym.commandLeft], keysym: UInt32(Character("m").asciiValue!))
+                showToast("Minimized window (⌘M)")
+            case "synthetic:escape":
+                sendKeyTap(RFBKeysym.escape)
+                showToast("Sent Esc")
+            default:
+                break
+            }
+            schedulePostActionRefresh()
+            return
+        }
+
+        guard let targetWindowID = activeWindowControls?.windowID ?? focusedWindow?.id else { return }
+
+        Task { [weak self] in
+            guard let self else { return }
+            var succeeded = false
+            if let baseURL = await self.resolveEffectiveCompanionBaseURL(),
+               let resp = await self.companion.performWindowAction(baseURL: baseURL, id: targetWindowID, controlID: control.id),
+               resp.ok {
+                succeeded = true
+            }
+
+            if !succeeded {
+                // Automatic RFB fallback: click exact control center (for Electron/WebKit controls that ignore AXPress)
+                if control.bounds.width > 1, control.bounds.height > 1,
+                   let fbRect = self.framebufferRect(forDesktopBounds: control.bounds) {
+                    let center = CGPoint(x: fbRect.midX, y: fbRect.midY)
+                    self.tap(at: center, count: 1)
+                    succeeded = true
+                } else if control.id == "chrome:close" {
+                    self.sendKeyCombo(modifiers: [RFBKeysym.commandLeft], keysym: UInt32(Character("w").asciiValue!))
+                    succeeded = true
+                } else if control.id == "chrome:minimize" {
+                    self.sendKeyCombo(modifiers: [RFBKeysym.commandLeft], keysym: UInt32(Character("m").asciiValue!))
+                    succeeded = true
+                }
+            }
+
+            if succeeded {
+                if control.id == "chrome:close" {
+                    self.showToast("Closed \(self.focusedWindow?.appName ?? "window")")
+                } else if control.category == .toggle, let cur = control.boolValue {
+                    self.showToast("\(control.compactLabel) → \(cur ? "OFF" : "ON")")
+                } else {
+                    self.showToast(control.compactLabel)
+                }
+                self.schedulePostActionRefresh()
+            } else {
+                self.showToast("Could not trigger \(control.compactLabel)")
+            }
+        }
+    }
+
+    func closeWindowFromSwitcher(_ window: RemoteWindowInfo) {
+        if isDemoMode {
+            if let snap = desktopSnapshot {
+                let remaining = snap.windows.filter { $0.id != window.id }
+                desktopSnapshot = DesktopSnapshot(
+                    sessionID: snap.sessionID,
+                    revision: snap.revision &+ 1,
+                    screenLocked: snap.screenLocked,
+                    displays: snap.displays,
+                    windows: remaining,
+                    capabilities: snap.capabilities
+                )
+                if focusedWindow?.id == window.id {
+                    focusedWindow = remaining.first
+                }
+            }
+            showToast("Closed \(window.appName)")
+            return
+        }
+
+        // Optimistically remove from list for zero-lag feel
+        if let snap = desktopSnapshot {
+            let remaining = snap.windows.filter { $0.id != window.id }
+            desktopSnapshot = DesktopSnapshot(
+                sessionID: snap.sessionID,
+                revision: snap.revision &+ 1,
+                screenLocked: snap.screenLocked,
+                displays: snap.displays,
+                windows: remaining,
+                capabilities: snap.capabilities
+            )
+            if focusedWindow?.id == window.id {
+                focusedWindow = remaining.first
+            }
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            if let baseURL = await self.resolveEffectiveCompanionBaseURL() {
+                let resp = await self.companion.closeWindow(baseURL: baseURL, id: window.id)
+                if resp?.ok == true {
+                    self.showToast("Closed \(window.appName)")
+                } else {
+                    // Fallback: focus window then send ⌘W
+                    _ = await self.companion.focusWindow(baseURL: baseURL, id: window.id)
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    self.sendKeyCombo(modifiers: [RFBKeysym.commandLeft], keysym: UInt32(Character("w").asciiValue!))
+                    self.showToast("Closed \(window.appName) (⌘W)")
+                }
+            }
+            self.schedulePostActionRefresh()
+        }
+    }
+
+    private func schedulePostActionRefresh() {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 240_000_000)
+            await self?.refreshCompanionWindows()
+            await self?.refreshActiveWindowControls()
+        }
+    }
+
+    private func handleDemoControlAction(_ control: WindowControlInfo) {
+        if control.id == "chrome:close" || control.id == "ax:0.1" || control.id == "ax:0.2" {
+            showToast("AXPress: \(control.compactLabel)")
+            if let current = activeWindowControls, current.hasBlockingDialog {
+                // Dismiss demo popup and reveal Antigravity controls underneath
+                activeWindowControls = WindowControlsResponse(
+                    ok: true,
+                    windowID: 102,
+                    appName: "Notes",
+                    title: "MacViewer Focus Plan",
+                    windowBounds: CGRect(x: 760, y: 120, width: 600, height: 540),
+                    hasBlockingDialog: false,
+                    controls: [
+                        WindowControlInfo(id: "chrome:close", title: "Close", role: "AXCloseButton", category: .windowChrome, bounds: CGRect(x: 774, y: 132, width: 14, height: 14), isDestructive: true),
+                        WindowControlInfo(id: "chrome:minimize", title: "Min", role: "AXMinimizeButton", category: .windowChrome, bounds: CGRect(x: 794, y: 132, width: 14, height: 14)),
+                        WindowControlInfo(id: "chrome:zoom", title: "Fit", role: "AXZoomButton", category: .windowChrome, bounds: CGRect(x: 814, y: 132, width: 14, height: 14)),
+                        WindowControlInfo(id: "ax:1.0", title: "New Note", role: "AXButton", category: .toolbar, bounds: CGRect(x: 1240, y: 132, width: 90, height: 24), isPrimary: true)
+                    ]
+                )
+            }
+            return
+        }
+        showToast("AXPress: \(control.compactLabel)")
+    }
+
+    func loadDemoControlsPreview() {
+        loadDemoPreviewFrame()
+        let popupWin = RemoteWindowInfo(
+            id: 103,
+            pid: 1003,
+            bundleID: "com.apple.systempreferences",
+            appName: "Software Update",
+            title: "Update Ready — Restart Now?",
+            bounds: CGRect(x: 420, y: 240, width: 520, height: 260),
+            zIndex: 0,
+            isFocused: true
+        )
+        if let snap = desktopSnapshot {
+            desktopSnapshot = DesktopSnapshot(
+                sessionID: snap.sessionID,
+                revision: snap.revision &+ 1,
+                screenLocked: false,
+                displays: snap.displays,
+                windows: [popupWin] + snap.windows,
+                capabilities: CompanionCapabilities(
+                    accessibilityTrusted: true,
+                    supportsWindowFocus: true,
+                    supportsTextExtraction: true,
+                    supportsPTY: true,
+                    supportsWindowControls: true
+                )
+            )
+        }
+        focusedWindow = popupWin
+        activeWindowControls = WindowControlsResponse(
+            ok: true,
+            windowID: 103,
+            appName: "Software Update",
+            title: "Update Ready — Restart Now?",
+            windowBounds: popupWin.bounds,
+            hasBlockingDialog: true,
+            controls: WindowControlRanker.rank([
+                WindowControlInfo(id: "chrome:close", title: "Close", role: "AXCloseButton", category: .windowChrome, bounds: CGRect(x: 436, y: 254, width: 14, height: 14), isDestructive: true),
+                WindowControlInfo(id: "chrome:minimize", title: "Min", role: "AXMinimizeButton", category: .windowChrome, bounds: CGRect(x: 456, y: 254, width: 14, height: 14)),
+                WindowControlInfo(id: "chrome:zoom", title: "Fit", role: "AXZoomButton", category: .windowChrome, bounds: CGRect(x: 476, y: 254, width: 14, height: 14)),
+                WindowControlInfo(id: "ax:0.1", title: "Later", role: "AXButton", category: .dialog, bounds: CGRect(x: 710, y: 446, width: 88, height: 28)),
+                WindowControlInfo(id: "ax:0.2", title: "Restart Now", role: "AXButton", category: .dialog, bounds: CGRect(x: 810, y: 446, width: 112, height: 28), isPrimary: true)
+            ])
+        )
+        isFloatingControlsVisible = true
     }
 
     func focusWindow(

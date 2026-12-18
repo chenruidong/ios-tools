@@ -32,7 +32,7 @@ final class MacWindowBridge {
         let trusted = AXIsProcessTrusted()
         return CompanionStatus(
             ok: true,
-            version: "1.4.2",
+            version: "1.5.0",
             sessionID: sessionID,
             hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
             screenLocked: isScreenLocked(),
@@ -40,7 +40,8 @@ final class MacWindowBridge {
                 accessibilityTrusted: trusted,
                 supportsWindowFocus: trusted,
                 supportsTextExtraction: trusted,
-                supportsPTY: true
+                supportsPTY: true,
+                supportsWindowControls: trusted
             )
         )
     }
@@ -130,7 +131,8 @@ final class MacWindowBridge {
                 accessibilityTrusted: trusted,
                 supportsWindowFocus: trusted,
                 supportsTextExtraction: trusted,
-                supportsPTY: true
+                supportsPTY: true,
+                supportsWindowControls: trusted
             )
         )
     }
@@ -237,42 +239,7 @@ final class MacWindowBridge {
             )
         }
 
-        // Chromium/Electron and Safari/WebKit web apps create deep AX trees lazily.
-        // Activate AXManualAccessibility / AXEnhancedUserInterface without tying to app-specific names.
-        let isWebKitApp = (bundleID == "com.apple.Safari")
-            || (bundleID?.hasPrefix("com.apple.Safari.WebApp.") == true)
-            || (bundleID?.hasPrefix("com.apple.WebKit") == true)
-        var isChromiumApp = false
-        if !isWebKitApp,
-           let bundle = NSRunningApplication(processIdentifier: target.pid)?.bundleURL,
-           let frameworks = try? FileManager.default.contentsOfDirectory(
-               atPath: bundle.appendingPathComponent("Contents/Frameworks").path
-           ), frameworks.contains(where: {
-               guard $0.hasSuffix(".framework") else { return false }
-               return $0 == "Electron Framework.framework" || $0.hasSuffix("Chrome Framework.framework")
-                   || $0 == "Chromium Framework.framework"
-                   || FileManager.default.fileExists(atPath: bundle.appendingPathComponent(
-                       "Contents/Frameworks/\($0)/Resources/icudtl.dat").path)
-           }) {
-            isChromiumApp = true
-        }
-        if isChromiumApp || isWebKitApp {
-            let app = AXUIElementCreateApplication(target.pid)
-            AXUIElementSetMessagingTimeout(app, axTimeoutSeconds)
-            var activated = false
-            let flags = isWebKitApp ? ["AXEnhancedUserInterface"] : ["AXManualAccessibility", "AXEnhancedUserInterface"]
-            for flag in flags {
-                var existing: CFTypeRef?
-                AXUIElementCopyAttributeValue(app, flag as CFString, &existing)
-                if (existing as? Bool) != true,
-                   AXUIElementSetAttributeValue(app, flag as CFString, kCFBooleanTrue) == .success {
-                    activated = true
-                }
-            }
-            if activated {
-                Thread.sleep(forTimeInterval: 0.12)
-            }
-        }
+        ensureWebOrElectronAXActive(pid: target.pid, bundleID: bundleID)
 
         let candidates = fetchAXWindows(pid: target.pid)
         guard let matched = matchAXWindow(cgBounds: target.bounds, cgTitle: target.title, candidates: candidates) else {
@@ -318,6 +285,326 @@ final class MacWindowBridge {
             capturedAt: Date(),
             message: nil
         )
+    }
+
+    // MARK: - Focus Controls (Semantic AX Controls Extraction & Action Execution)
+
+    func windowControls(cgWindowID: UInt32) -> WindowControlsResponse {
+        let snap = snapshot()
+        let target = snap.windows.first(where: { $0.id == cgWindowID })
+        let appName = target?.appName ?? "Window"
+        let title = target?.displayTitle ?? "Window"
+
+        guard AXIsProcessTrusted() else {
+            return WindowControlsResponse(
+                ok: false,
+                windowID: cgWindowID,
+                appName: appName,
+                title: title,
+                message: "Accessibility permission not yet granted on Mac."
+            )
+        }
+        guard let target else {
+            return WindowControlsResponse(
+                ok: false,
+                windowID: cgWindowID,
+                appName: appName,
+                title: title,
+                message: "Window no longer visible."
+            )
+        }
+
+        ensureWebOrElectronAXActive(pid: target.pid, bundleID: target.bundleID)
+        let candidates = fetchAXWindows(pid: target.pid)
+        guard let matched = matchAXWindow(cgBounds: target.bounds, cgTitle: target.title, candidates: candidates) else {
+            return WindowControlsResponse(
+                ok: false,
+                windowID: cgWindowID,
+                appName: appName,
+                title: title,
+                windowBounds: target.bounds,
+                message: "Application did not expose an Accessibility window."
+            )
+        }
+
+        var collected: [WindowControlInfo] = []
+        var chromeHashes = Set<CFHashCode>()
+
+        // 1. Native macOS Window Chrome traffic-light controls
+        func addChromeButton(attr: CFString, id: String, label: String, role: String, destructive: Bool = false) {
+            guard let el = copyAXElement(matched.element, attribute: attr) else { return }
+            let enabled = copyAXBool(el, attribute: kAXEnabledAttribute as CFString) ?? true
+            guard enabled else { return }
+            let frame = elementBounds(el)
+            chromeHashes.insert(CFHash(el))
+            collected.append(
+                WindowControlInfo(
+                    id: id,
+                    title: label,
+                    role: role,
+                    category: .windowChrome,
+                    bounds: frame,
+                    isPrimary: false,
+                    isDestructive: destructive,
+                    isEnabled: true
+                )
+            )
+        }
+
+        addChromeButton(attr: kAXCloseButtonAttribute as CFString, id: "chrome:close", label: "Close", role: "AXCloseButton", destructive: true)
+        addChromeButton(attr: kAXMinimizeButtonAttribute as CFString, id: "chrome:minimize", label: "Min", role: "AXMinimizeButton")
+        if copyAXElement(matched.element, attribute: kAXZoomButtonAttribute as CFString) != nil {
+            addChromeButton(attr: kAXZoomButtonAttribute as CFString, id: "chrome:zoom", label: "Fit", role: "AXZoomButton")
+        } else {
+            addChromeButton(attr: kAXFullScreenButtonAttribute as CFString, id: "chrome:zoom", label: "Fit", role: "AXFullScreenButton")
+        }
+
+        // 2. Detect active blocking dialog / sheet + default & cancel buttons
+        let winSubrole = copyAXString(matched.element, attribute: kAXSubroleAttribute as CFString) ?? ""
+        let isDialogWindow = (winSubrole == "AXDialog" || winSubrole == "AXSystemDialog" || winSubrole == "AXSheet")
+        let defaultBtnHash = copyAXElement(matched.element, attribute: kAXDefaultButtonAttribute as CFString).map { CFHash($0) }
+        let cancelBtnHash = copyAXElement(matched.element, attribute: kAXCancelButtonAttribute as CFString).map { CFHash($0) }
+        var hasBlockingDialog = isDialogWindow || defaultBtnHash != nil
+
+        // 3. Fast bounded BFS to extract dialog, toolbar, toggle, and primary action controls
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+        let ignored: Set<String> = ["AXMenuBar", "AXMenu", "AXScrollBar", "AXImage", "AXStaticText"]
+        let interactiveRoles: Set<String> = ["AXButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton"]
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute, kAXChildrenAttribute] as CFArray
+
+        typealias CNode = (element: AXUIElement, path: [Int], inDialog: Bool, inToolbar: Bool)
+        var queue: [CNode] = [(matched.element, [], isDialogWindow, false)]
+        var seen = Set<CFHashCode>([CFHash(matched.element)])
+        var cursor = 0
+        let maxNodes = 1200
+
+        while cursor < queue.count, ProcessInfo.processInfo.systemUptime < deadline {
+            let (el, path, inDialog, inToolbar) = queue[cursor]
+            cursor += 1
+
+            AXUIElementSetMessagingTimeout(el, 0.05)
+            var result: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(el, attributes, [], &result) == .success,
+                  let values = result as? [AnyObject], values.count == 6,
+                  let role = values[0] as? String, !ignored.contains(role) else { continue }
+
+            let subrole = values[1] as? String ?? ""
+            let nextInDialog = inDialog || role == "AXSheet" || subrole == "AXDialog" || subrole == "AXSystemDialog"
+            if nextInDialog && !path.isEmpty {
+                hasBlockingDialog = true
+            }
+            let nextInToolbar = inToolbar || role == "AXToolbar"
+            let children = values[5] as? [AXUIElement] ?? []
+
+            if !path.isEmpty && interactiveRoles.contains(role) && !chromeHashes.contains(CFHash(el)) {
+                let enabled = (values[4] as? Bool) ?? ((values[4] as? NSNumber)?.boolValue ?? true)
+                if enabled {
+                    let frame = elementBounds(el)
+                    if frame.width >= 8, frame.height >= 8,
+                       (target.bounds.isEmpty || frame.intersects(target.bounds.insetBy(dx: -24, dy: -24))) {
+                        var label = ((values[2] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if label.isEmpty {
+                            label = ((values[3] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        if label.isEmpty {
+                            label = (copyAXString(el, attribute: kAXHelpAttribute as CFString) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        if label.isEmpty, let firstChild = children.first {
+                            label = (copyAXString(firstChild, attribute: kAXValueAttribute as CFString) ??
+                                     copyAXString(firstChild, attribute: kAXTitleAttribute as CFString) ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+
+                        if !label.isEmpty && label.count <= 48 {
+                            let elHash = CFHash(el)
+                            let isToggle = (role == "AXCheckBox" || subrole == "AXSwitch" || subrole == "AXToggle")
+                            let boolVal: Bool? = isToggle ? copyAXToggleState(el) : nil
+                            let isPrimary = (elHash == defaultBtnHash) || (subrole == "AXDefaultButton")
+                            let isCancel = (elHash == cancelBtnHash)
+                            let category: WindowControlCategory
+                            if nextInDialog || isPrimary || isCancel {
+                                category = .dialog
+                            } else if isToggle {
+                                category = .toggle
+                            } else if nextInToolbar {
+                                category = .toolbar
+                            } else {
+                                category = .action
+                            }
+                            let pathID = "ax:" + path.map(String.init).joined(separator: ".")
+                            collected.append(
+                                WindowControlInfo(
+                                    id: pathID,
+                                    title: label,
+                                    role: role,
+                                    category: category,
+                                    bounds: frame,
+                                    isPrimary: isPrimary,
+                                    isDestructive: WindowControlRanker.isDestructiveLabel(label),
+                                    isEnabled: true,
+                                    boolValue: boolVal
+                                )
+                            )
+                        }
+                    }
+                }
+                continue
+            }
+
+            guard !children.isEmpty, path.count < 24 else { continue }
+            let remaining = maxNodes - queue.count
+            guard remaining > 0 else { continue }
+            for (idx, child) in children.prefix(remaining).enumerated() {
+                if seen.insert(CFHash(child)).inserted {
+                    queue.append((child, path + [idx], nextInDialog, nextInToolbar))
+                }
+            }
+        }
+
+        let ranked = WindowControlRanker.rank(collected, maxTotal: 40)
+        return WindowControlsResponse(
+            ok: true,
+            windowID: cgWindowID,
+            appName: appName,
+            title: title,
+            windowBounds: target.bounds,
+            hasBlockingDialog: hasBlockingDialog,
+            controls: ranked,
+            message: nil
+        )
+    }
+
+    func performWindowAction(cgWindowID: UInt32, controlID: String) -> WindowControlActionResponse {
+        let snap = snapshot()
+        guard AXIsProcessTrusted() else {
+            return WindowControlActionResponse(ok: false, windowID: cgWindowID, controlID: controlID, message: "Accessibility not trusted.")
+        }
+        guard let target = snap.windows.first(where: { $0.id == cgWindowID }) else {
+            return WindowControlActionResponse(ok: false, windowID: cgWindowID, controlID: controlID, message: "Window not found.")
+        }
+
+        ensureWebOrElectronAXActive(pid: target.pid, bundleID: target.bundleID)
+        let candidates = fetchAXWindows(pid: target.pid)
+        guard let matched = matchAXWindow(cgBounds: target.bounds, cgTitle: target.title, candidates: candidates) else {
+            return WindowControlActionResponse(ok: false, windowID: cgWindowID, controlID: controlID, message: "AX window not found.")
+        }
+
+        var targetElement: AXUIElement?
+        switch controlID {
+        case "chrome:close":
+            targetElement = copyAXElement(matched.element, attribute: kAXCloseButtonAttribute as CFString)
+        case "chrome:minimize":
+            targetElement = copyAXElement(matched.element, attribute: kAXMinimizeButtonAttribute as CFString)
+            if targetElement == nil {
+                if AXUIElementSetAttributeValue(matched.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+                    return WindowControlActionResponse(ok: true, windowID: cgWindowID, controlID: controlID)
+                }
+            }
+        case "chrome:zoom":
+            targetElement = copyAXElement(matched.element, attribute: kAXZoomButtonAttribute as CFString)
+                ?? copyAXElement(matched.element, attribute: kAXFullScreenButtonAttribute as CFString)
+        default:
+            if controlID.hasPrefix("ax:") {
+                let parts = controlID.dropFirst(3).split(separator: ".").compactMap { Int($0) }
+                targetElement = resolveElement(from: matched.element, path: parts)
+            }
+        }
+
+        guard let el = targetElement else {
+            return WindowControlActionResponse(ok: false, windowID: cgWindowID, controlID: controlID, message: "Control no longer available.")
+        }
+
+        AXUIElementSetMessagingTimeout(el, 0.25)
+        let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+        if err == .success {
+            return WindowControlActionResponse(ok: true, windowID: cgWindowID, controlID: controlID)
+        }
+        if controlID == "chrome:minimize",
+           AXUIElementSetAttributeValue(matched.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+            return WindowControlActionResponse(ok: true, windowID: cgWindowID, controlID: controlID)
+        }
+        return WindowControlActionResponse(ok: false, windowID: cgWindowID, controlID: controlID, message: "AXPress failed (\(err.rawValue)).")
+    }
+
+    private func ensureWebOrElectronAXActive(pid: pid_t, bundleID: String?) {
+        let isWebKitApp = (bundleID == "com.apple.Safari")
+            || (bundleID?.hasPrefix("com.apple.Safari.WebApp.") == true)
+            || (bundleID?.hasPrefix("com.apple.WebKit") == true)
+        var isChromiumApp = false
+        if !isWebKitApp,
+           let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL,
+           let frameworks = try? FileManager.default.contentsOfDirectory(
+               atPath: bundle.appendingPathComponent("Contents/Frameworks").path
+           ), frameworks.contains(where: {
+               guard $0.hasSuffix(".framework") else { return false }
+               return $0 == "Electron Framework.framework" || $0.hasSuffix("Chrome Framework.framework")
+                   || $0 == "Chromium Framework.framework"
+                   || FileManager.default.fileExists(atPath: bundle.appendingPathComponent(
+                       "Contents/Frameworks/\($0)/Resources/icudtl.dat").path)
+           }) {
+            isChromiumApp = true
+        }
+        if isChromiumApp || isWebKitApp {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, axTimeoutSeconds)
+            var activated = false
+            let flags = isWebKitApp ? ["AXEnhancedUserInterface"] : ["AXManualAccessibility", "AXEnhancedUserInterface"]
+            for flag in flags {
+                var existing: CFTypeRef?
+                AXUIElementCopyAttributeValue(app, flag as CFString, &existing)
+                if (existing as? Bool) != true,
+                   AXUIElementSetAttributeValue(app, flag as CFString, kCFBooleanTrue) == .success {
+                    activated = true
+                }
+            }
+            if activated {
+                Thread.sleep(forTimeInterval: 0.12)
+            }
+        }
+    }
+
+    private func resolveElement(from root: AXUIElement, path: [Int]) -> AXUIElement? {
+        var current = root
+        for idx in path {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXChildrenAttribute as CFString, &ref) == .success,
+                  let children = ref as? [AXUIElement],
+                  idx >= 0, idx < children.count else {
+                return nil
+            }
+            current = children[idx]
+        }
+        return current
+    }
+
+    private func copyAXElement(_ element: AXUIElement, attribute: CFString) -> AXUIElement? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &ref) == .success, let ref,
+              CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return (ref as! AXUIElement)
+    }
+
+    private func copyAXBool(_ element: AXUIElement, attribute: CFString) -> Bool? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &ref) == .success, let ref else { return nil }
+        if let b = ref as? Bool { return b }
+        if let n = ref as? NSNumber { return n.boolValue }
+        return nil
+    }
+
+    private func copyAXToggleState(_ element: AXUIElement) -> Bool? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &ref) == .success, let ref else { return nil }
+        if let b = ref as? Bool { return b }
+        if let n = ref as? NSNumber { return n.intValue != 0 }
+        if let s = ref as? String { return s == "1" || s.lowercased() == "true" }
+        return nil
+    }
+
+    private func elementBounds(_ element: AXUIElement) -> CGRect {
+        let pos = copyAXPoint(element, attribute: kAXPositionAttribute as CFString) ?? .zero
+        let size = copyAXSize(element, attribute: kAXSizeAttribute as CFString) ?? .zero
+        return CGRect(origin: pos, size: size)
     }
 
     // MARK: - Private Helpers

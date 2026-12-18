@@ -10,12 +10,12 @@ struct MacViewerApp: App {
         WindowGroup {
             HostListView(
                 store: hostStore,
-                launchDemoSession: args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal"),
+                launchDemoSession: args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal") || args.contains("-DemoControls"),
                 launchDemoDirectTerminal: args.contains("-DemoDirectTerminal"),
-                initialDemoSheet: args.contains("-DemoTerminal") ? "terminal" : (args.contains("-DemoApps") ? "apps" : (args.contains("-DemoAntigravity") ? "antigravity" : (args.contains("-DemoReader") ? "reader" : nil)))
+                initialDemoSheet: args.contains("-DemoControls") ? "controls" : (args.contains("-DemoTerminal") ? "terminal" : (args.contains("-DemoApps") ? "apps" : (args.contains("-DemoAntigravity") ? "antigravity" : (args.contains("-DemoReader") ? "reader" : nil))))
             )
             .onAppear {
-                if args.contains("-DemoHosts") || args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal") || args.contains("-DemoDirectTerminal") {
+                if args.contains("-DemoHosts") || args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal") || args.contains("-DemoDirectTerminal") || args.contains("-DemoControls") {
                     hostStore.loadDemoHostsIfNeeded()
                 }
             }

@@ -144,6 +144,37 @@ final class CompanionClient {
         await post(url: baseURL.appendingPathComponent("v1/windows/\(id)/read"), as: ReadWindowResponse.self)
     }
 
+    func fetchWindowControls(baseURL: URL, id: UInt32) async -> WindowControlsResponse? {
+        let url = baseURL.appendingPathComponent("v1/windows/\(id)/controls")
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 3.5
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return try decoder.decode(WindowControlsResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func performWindowAction(baseURL: URL, id: UInt32, controlID: String) async -> WindowControlActionResponse? {
+        if case .success(let resp) = await postJSON(
+            url: baseURL.appendingPathComponent("v1/windows/\(id)/action"),
+            body: WindowControlActionRequest(controlID: controlID),
+            as: WindowControlActionResponse.self
+        ) {
+            return resp
+        }
+        return nil
+    }
+
+    func closeWindow(baseURL: URL, id: UInt32) async -> WindowControlActionResponse? {
+        await post(url: baseURL.appendingPathComponent("v1/windows/\(id)/close"), as: WindowControlActionResponse.self)
+    }
+
     // MARK: - Direct Companion PTY Shell Endpoints
 
     func openPTY(baseURL: URL, request: PTYOpenRequest) async -> Result<PTYOpenResponse, Error> {

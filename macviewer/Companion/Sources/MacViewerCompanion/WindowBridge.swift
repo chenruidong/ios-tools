@@ -32,7 +32,7 @@ final class MacWindowBridge {
         let trusted = AXIsProcessTrusted()
         return CompanionStatus(
             ok: true,
-            version: "1.0.0",
+            version: "1.2.0",
             sessionID: sessionID,
             hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
             screenLocked: isScreenLocked(),
@@ -237,9 +237,14 @@ final class MacWindowBridge {
             )
         }
 
-        // Chromium creates its accessibility tree lazily. Detect bundled engines
-        // without tying support to specific editor or browser bundle identifiers.
-        if let bundle = NSRunningApplication(processIdentifier: target.pid)?.bundleURL,
+        // Chromium/Electron and Safari/WebKit web apps create deep AX trees lazily.
+        // Activate AXManualAccessibility / AXEnhancedUserInterface without tying to app-specific names.
+        let isWebKitApp = (bundleID == "com.apple.Safari")
+            || (bundleID?.hasPrefix("com.apple.Safari.WebApp.") == true)
+            || (bundleID?.hasPrefix("com.apple.WebKit") == true)
+        var isChromiumApp = false
+        if !isWebKitApp,
+           let bundle = NSRunningApplication(processIdentifier: target.pid)?.bundleURL,
            let frameworks = try? FileManager.default.contentsOfDirectory(
                atPath: bundle.appendingPathComponent("Contents/Frameworks").path
            ), frameworks.contains(where: {
@@ -249,10 +254,14 @@ final class MacWindowBridge {
                    || FileManager.default.fileExists(atPath: bundle.appendingPathComponent(
                        "Contents/Frameworks/\($0)/Resources/icudtl.dat").path)
            }) {
+            isChromiumApp = true
+        }
+        if isChromiumApp || isWebKitApp {
             let app = AXUIElementCreateApplication(target.pid)
             AXUIElementSetMessagingTimeout(app, axTimeoutSeconds)
             var activated = false
-            for flag in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            let flags = isWebKitApp ? ["AXEnhancedUserInterface"] : ["AXManualAccessibility", "AXEnhancedUserInterface"]
+            for flag in flags {
                 var existing: CFTypeRef?
                 AXUIElementCopyAttributeValue(app, flag as CFString, &existing)
                 if (existing as? Bool) != true,
@@ -261,7 +270,7 @@ final class MacWindowBridge {
                 }
             }
             if activated {
-                Thread.sleep(forTimeInterval: 0.08)
+                Thread.sleep(forTimeInterval: 0.12)
             }
         }
 
@@ -458,9 +467,12 @@ final class MacWindowBridge {
     private func collectText(
         from root: AXUIElement, window: CGRect, kind: ReaderPresentationKind
     ) -> (String, Bool) {
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.55
-        let ignored: Set<String> = ["AXToolbar", "AXMenuBar", "AXMenu", "AXTabGroup", "AXOutline",
-                                    "AXButton", "AXPopUpButton", "AXScrollBar"]
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.90
+        // Note: Do NOT ignore AXTabGroup — Safari, Safari Web Apps, and tabbed macOS windows
+        // host the active AXScrollArea/AXWebArea inside AXTabGroup. Ignore AXRadioButton instead
+        // so tab strip pills do not leak into body text.
+        let ignored: Set<String> = ["AXToolbar", "AXMenuBar", "AXMenu", "AXOutline",
+                                    "AXButton", "AXPopUpButton", "AXRadioButton", "AXScrollBar"]
         let containers: Set<String> = ["AXWebArea", "AXScrollArea", "AXTextArea"]
         let blocks: Set<String> = ["AXHeading", "AXParagraph", "AXListItem"]
         let leaves: Set<String> = ["AXHeading", "AXLink", "AXListMarker", "AXWebArea", "AXParagraph"]
@@ -501,7 +513,7 @@ final class MacWindowBridge {
             let height = size.height / max(1, window.height)
             let container = containers.contains(role)
             let children = values[4] as? [AXUIElement] ?? []
-            if width > 0 && width < 0.32 && (container || (role == "AXGroup" && height > 0.45)) { continue }
+            if width > 0 && width < 0.32 && (container || ((role == "AXGroup" || role == "AXList") && height > 0.45)) { continue }
 
             let subrole = values[1] as? String ?? ""
             let block = blocks.contains(role) || blocks.contains(subrole) ? path : enclosingBlock

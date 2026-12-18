@@ -93,6 +93,11 @@ final class CompanionHTTPServer {
                 continue
             }
 
+            // macOS accept() inherits O_NONBLOCK from serverFD; make clientFD blocking with explicit timeouts.
+            let flags = fcntl(clientFD, F_GETFL, 0)
+            if flags >= 0 {
+                _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
+            }
             var yes: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
             var timeout = timeval(tv_sec: 3, tv_usec: 0)
@@ -163,8 +168,8 @@ final class CompanionHTTPServer {
         let rawPath = String(parts[1])
         let path = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
 
-        if method == "GET" && (path == "/" || path == "/healthz" || path == "/v1/status") {
-            sendCodable(bridge.status(), fd: fd)
+        if (method == "GET" || method == "HEAD") && (path == "/" || path == "/healthz" || path == "/v1/status") {
+            sendCodable(bridge.status(), headOnly: method == "HEAD", fd: fd)
             return
         }
 
@@ -217,10 +222,10 @@ final class CompanionHTTPServer {
         return hostOnly.hasSuffix(".ts.net")
     }
 
-    private func sendCodable<T: Encodable>(_ value: T, fd: Int32) {
+    private func sendCodable<T: Encodable>(_ value: T, headOnly: Bool = false, fd: Int32) {
         do {
             let data = try encoder.encode(value)
-            sendResponse(status: "200 OK", contentType: "application/json; charset=utf-8", body: data, fd: fd)
+            sendResponse(status: "200 OK", contentType: "application/json; charset=utf-8", body: data, headOnly: headOnly, fd: fd)
         } catch {
             sendJSON(status: "500 Internal Server Error", payload: ["ok": false, "error": "encode_failed"], fd: fd)
         }
@@ -236,6 +241,7 @@ final class CompanionHTTPServer {
         contentType: String,
         extraHeaders: [String: String] = [:],
         body: Data,
+        headOnly: Bool = false,
         fd: Int32
     ) {
         var header = "HTTP/1.1 \(status)\r\n"
@@ -247,7 +253,9 @@ final class CompanionHTTPServer {
         }
         header += "\r\n"
         var response = Data(header.utf8)
-        response.append(body)
+        if !headOnly {
+            response.append(body)
+        }
 
         response.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }

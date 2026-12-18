@@ -10,11 +10,11 @@ struct MacViewerApp: App {
         WindowGroup {
             HostListView(
                 store: hostStore,
-                launchDemoSession: args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity"),
-                initialDemoSheet: args.contains("-DemoApps") ? "apps" : (args.contains("-DemoAntigravity") ? "antigravity" : (args.contains("-DemoReader") ? "reader" : nil))
+                launchDemoSession: args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal"),
+                initialDemoSheet: args.contains("-DemoTerminal") ? "terminal" : (args.contains("-DemoApps") ? "apps" : (args.contains("-DemoAntigravity") ? "antigravity" : (args.contains("-DemoReader") ? "reader" : nil)))
             )
             .onAppear {
-                if args.contains("-DemoHosts") || args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") {
+                if args.contains("-DemoHosts") || args.contains("-DemoSession") || args.contains("-DemoApps") || args.contains("-DemoReader") || args.contains("-DemoAntigravity") || args.contains("-DemoTerminal") {
                     hostStore.loadDemoHostsIfNeeded()
                 }
             }

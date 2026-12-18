@@ -181,7 +181,7 @@ final class FocusCoreTests: XCTestCase {
             AXTextChunk(path: [1], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 130, width: 150, height: 18), text: "Installed and launched "),
             AXTextChunk(path: [2], block: nil, role: "AXStaticText", frame: CGRect(x: 470, y: 130, width: 80, height: 18), text: "MacViewer"),
             AXTextChunk(path: [3], block: nil, role: "AXStaticText", frame: CGRect(x: 550, y: 130, width: 12, height: 18), text: " ("),
-            AXTextChunk(path: [4], block: nil, role: "AXStaticText", frame: CGRect(x: 562, y: 130, width: 160, height: 18), text: "local.personal.MacViewer"),
+            AXTextChunk(path: [4], block: nil, role: "AXStaticText", frame: CGRect(x: 562, y: 130, width: 160, height: 18), text: "com.example.MacViewer"),
             AXTextChunk(path: [5], block: nil, role: "AXStaticText", frame: CGRect(x: 722, y: 130, width: 70, height: 18), text: ") on your "),
             AXTextChunk(path: [6], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 150, width: 70, height: 18), text: "iPhone 17"),
             AXTextChunk(path: [7], block: nil, role: "AXStaticText", frame: CGRect(x: 390, y: 150, width: 110, height: 18), text: " over Tailscale!"),
@@ -196,10 +196,26 @@ final class FocusCoreTests: XCTestCase {
             """
             Agent said
 
-            Installed and launched MacViewer (local.personal.MacViewer) on your iPhone 17 over Tailscale!
+            Installed and launched MacViewer (com.example.MacViewer) on your iPhone 17 over Tailscale!
 
             • What was stuck: Tailscale ping succeeded.
             """
         )
+    }
+
+    func testTerminalAppDetectionAndBufferCleaning() {
+        XCTAssertTrue(TerminalAppDetector.isTerminal(appName: "Terminal", bundleID: "com.apple.Terminal"))
+        XCTAssertTrue(TerminalAppDetector.isTerminal(appName: "Ghostty", bundleID: "com.mitchellh.ghostty"))
+        XCTAssertTrue(TerminalAppDetector.isTerminal(appName: "iTerm2", bundleID: nil))
+        XCTAssertFalse(TerminalAppDetector.isTerminal(appName: "Xcode", bundleID: "com.apple.dt.Xcode"))
+        XCTAssertFalse(TerminalAppDetector.isTerminal(appName: "Antigravity", bundleID: "com.google.antigravity"))
+
+        let padded = "\n\n$ ls -la\nREADME.md\n  indented line\n$ \n   \n\n\n"
+        XCTAssertEqual(TerminalBufferCleaner.clean(padded), "$ ls -la\nREADME.md\n  indented line\n$ ")
+
+        let manyLines = (1...300).map { "line \($0)" }.joined(separator: "\n")
+        let bounded = TerminalBufferCleaner.clean(manyLines, maxLines: 50)
+        XCTAssertTrue(bounded.hasPrefix("line 251\n"))
+        XCTAssertTrue(bounded.hasSuffix("line 300"))
     }
 }

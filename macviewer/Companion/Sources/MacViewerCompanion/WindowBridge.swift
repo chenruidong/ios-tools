@@ -277,7 +277,10 @@ final class MacWindowBridge {
             )
         }
 
-        let (finalText, truncated) = collectText(from: matched.element, window: target.bounds, kind: defaultKind)
+        var (finalText, truncated) = collectText(from: matched.element, window: target.bounds, kind: defaultKind)
+        if target.isTerminalApp {
+            finalText = TerminalBufferCleaner.clean(finalText)
+        }
         guard !finalText.isEmpty else {
             return ReadWindowResponse(
                 ok: false,
@@ -369,7 +372,7 @@ final class MacWindowBridge {
         return best?.0
     }
 
-    private func editorText(_ element: AXUIElement, deadline: TimeInterval, truncated: inout Bool) -> String? {
+    private func editorText(_ element: AXUIElement, deadline: TimeInterval, kind: ReaderPresentationKind, truncated: inout Bool) -> String? {
         // Selected text if user explicitly selected something non-trivial
         if let selected = copyAXString(element, attribute: kAXSelectedTextAttribute as CFString),
            selected.prefix(12).count == 12 {
@@ -383,9 +386,12 @@ final class MacWindowBridge {
            let rangeRef, CFGetTypeID(rangeRef) == AXValueGetTypeID() {
             var cfRange = CFRange(location: 0, length: 0)
             if AXValueGetValue(rangeRef as! AXValue, .cfRange, &cfRange), cfRange.length > 0 {
-                // AX ranges use UTF-16 units. Enforce the byte budget separately.
-                let cappedLen = min(cfRange.length, 32_768)
-                var queryRange = CFRange(location: cfRange.location, length: cappedLen)
+                // For terminals/code, include a small window of recent scrollback above the visible range
+                let contextLead = (kind == .code) ? min(cfRange.location, 4_000) : 0
+                let start = max(0, cfRange.location - contextLead)
+                let totalWant = cfRange.length + contextLead
+                let cappedLen = min(totalWant, 24_000)
+                var queryRange = CFRange(location: start, length: cappedLen)
                 if ProcessInfo.processInfo.systemUptime < deadline, let axRange = AXValueCreate(.cfRange, &queryRange) {
                     var strRef: CFTypeRef?
                     if AXUIElementCopyParameterizedAttributeValue(
@@ -394,7 +400,29 @@ final class MacWindowBridge {
                         axRange,
                         &strRef
                     ) == .success, let str = strRef as? String, !str.isEmpty {
-                        truncated = cappedLen < cfRange.length
+                        truncated = cappedLen < totalWant
+                        return str
+                    }
+                }
+            }
+        }
+
+        // Fallback for large code/terminal buffers without visible range: fetch only the tail slice
+        if kind == .code, ProcessInfo.processInfo.systemUptime < deadline {
+            var countRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countRef) == .success,
+               let totalChars = (countRef as? NSNumber)?.intValue, totalChars > 0 {
+                let tailLen = min(totalChars, 16_000)
+                var queryRange = CFRange(location: max(0, totalChars - tailLen), length: tailLen)
+                if let axRange = AXValueCreate(.cfRange, &queryRange) {
+                    var strRef: CFTypeRef?
+                    if AXUIElementCopyParameterizedAttributeValue(
+                        element,
+                        kAXStringForRangeParameterizedAttribute as CFString,
+                        axRange,
+                        &strRef
+                    ) == .success, let str = strRef as? String, !str.isEmpty {
+                        truncated = tailLen < totalChars
                         return str
                     }
                 }
@@ -483,7 +511,7 @@ final class MacWindowBridge {
             guard ProcessInfo.processInfo.systemUptime < deadline else { limited = true; break }
             var text: String?
             if role == "AXTextArea" || role == "AXTextField" {
-                text = editorText(element, deadline: deadline, truncated: &panes[pane].truncated)
+                text = editorText(element, deadline: deadline, kind: kind, truncated: &panes[pane].truncated)
             } else if role == "AXStaticText" || (children.isEmpty && leaves.contains(role)) {
                 text = copyAXString(element, attribute: kAXValueAttribute as CFString)
                 if role != "AXWebArea", text?.isEmpty != false, ProcessInfo.processInfo.systemUptime < deadline {

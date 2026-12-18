@@ -1,11 +1,17 @@
 import SwiftUI
 
+enum WindowOpenAction {
+    case frameLive
+    case openReader
+    case openTerminal
+}
+
 /// Native iOS-style Mission Control & App Switcher sheet.
 /// Shows real running Mac windows (with app icons & titles) when MacViewerCompanion is connected,
 /// plus instant macOS RFB shortcuts that work on every Mac.
 struct AppSwitcherSheet: View {
     @ObservedObject var controller: RemoteSessionController
-    let onSelectWindow: (RemoteWindowInfo, Bool) -> Void
+    let onSelectWindow: (RemoteWindowInfo, WindowOpenAction) -> Void
     let onDismiss: () -> Void
 
     @State private var searchText = ""
@@ -161,23 +167,54 @@ struct AppSwitcherSheet: View {
 
             Spacer(minLength: 4)
 
-            // Direct 1-tap "Read" button to jump straight to fitted text
-            Button {
-                onSelectWindow(window, true)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "doc.plaintext")
+            // Direct action pill: Terminal apps open Live Terminal Mode (with subtle Screen fallback); other apps offer Read
+            if window.isTerminalApp {
+                Button {
+                    onSelectWindow(window, .frameLive)
+                } label: {
+                    Image(systemName: "macwindow")
                         .font(.caption.weight(.semibold))
-                    Text("Read")
-                        .font(.caption.weight(.semibold))
+                        .padding(8)
+                        .background(Color.secondary.opacity(0.14), in: Circle())
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.15), in: Capsule())
-                .foregroundStyle(Color.accentColor)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show raw Mac screen for \(window.appName)")
+
+                Button {
+                    onSelectWindow(window, .openTerminal)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "terminal.fill")
+                            .font(.caption.weight(.semibold))
+                        Text("Shell")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(Color.green.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.green)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open live terminal mode for \(window.appName)")
+            } else {
+                Button {
+                    onSelectWindow(window, .openReader)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.plaintext")
+                            .font(.caption.weight(.semibold))
+                        Text("Read")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Read text in \(window.appName)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Read text in \(window.appName)")
         }
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -187,7 +224,7 @@ struct AppSwitcherSheet: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            onSelectWindow(window, false)
+            onSelectWindow(window, window.isTerminalApp ? .openTerminal : .frameLive)
         }
     }
 

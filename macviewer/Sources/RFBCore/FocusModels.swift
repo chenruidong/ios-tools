@@ -111,6 +111,59 @@ public struct RemoteWindowInfo: Codable, Identifiable, Equatable, Hashable, Send
     public var prefersCodeReader: Bool {
         ReaderPresentationKind.infer(appName: appName, bundleID: bundleID, text: "") == .code
     }
+
+    public var isTerminalApp: Bool {
+        TerminalAppDetector.isTerminal(appName: appName, bundleID: bundleID)
+    }
+}
+
+public enum TerminalAppDetector {
+    private static let terminalBundlePrefixes = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "com.github.wez.wezterm"
+    ]
+
+    private static let terminalAppNames: Set<String> = [
+        "terminal", "iterm2", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm"
+    ]
+
+    public static func isTerminal(appName: String, bundleID: String?) -> Bool {
+        if let bundleID {
+            for prefix in terminalBundlePrefixes where bundleID.hasPrefix(prefix) {
+                return true
+            }
+        }
+        return terminalAppNames.contains(appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+}
+
+public enum TerminalBufferCleaner {
+    /// Trims empty viewport padding rows below the active prompt and bounds line count
+    /// so live iPhone terminal rendering stays fast and anchored to the active prompt.
+    public static func clean(_ raw: String, maxLines: Int = 260) -> String {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var lines = normalized.components(separatedBy: "\n")
+
+        // Drop trailing blank padding rows emitted by terminal viewports
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        // Drop leading blank padding rows
+        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeFirst()
+        }
+        if lines.count > maxLines {
+            lines = Array(lines.suffix(maxLines))
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 public struct DesktopSnapshot: Codable, Equatable, Sendable {

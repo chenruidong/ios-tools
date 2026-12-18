@@ -61,10 +61,21 @@ final class RemoteSessionController: ObservableObject {
     @Published var statusToast: String?
     @Published var lastVisibleRemoteRect: CGRect = .zero
 
+    // MARK: - Live Terminal Mode State
+
+    @Published private(set) var terminalWindow: RemoteWindowInfo?
+    @Published private(set) var terminalOutput: String = ""
+    @Published private(set) var terminalSource: ReaderContentSource = .accessibility
+    @Published private(set) var terminalOutputVersion: UInt64 = 0
+    @Published private(set) var isTerminalRefreshing: Bool = false
+    @Published var isTerminalLivePolling: Bool = true
+
     private var recentWindowIDs: [UInt32] = []
     private var lastReadTargetWindow: RemoteWindowInfo?
     private var lastReadTargetCrop: CGRect?
     private var activeReadTask: Task<Void, Never>?
+    private var terminalPollTask: Task<Void, Never>?
+    private var terminalBurstUntil: Date = .distantPast
     private var autoUnlockTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var isDemoMode: Bool = false
@@ -165,6 +176,7 @@ final class RemoteSessionController: ObservableObject {
     func disconnect() {
         isKeyboardVisible = false
         activeReadTask?.cancel()
+        terminalPollTask?.cancel()
         autoUnlockTask?.cancel()
         toastClearTask?.cancel()
         sessionPassword = ""
@@ -558,6 +570,173 @@ final class RemoteSessionController: ObservableObject {
                 self.activeReader = ocrResult
             }
         }
+    }
+
+    // MARK: - Live Terminal Mode (Auto-Streaming Output + Direct Inline Commands)
+
+    func openTerminalMode(
+        for window: RemoteWindowInfo,
+        onFrameRect: @escaping (CGRect) -> Void
+    ) {
+        if terminalWindow?.id != window.id {
+            terminalOutput = ""
+        }
+        terminalWindow = window
+        isTerminalLivePolling = true
+        terminalBurstUntil = Date().addingTimeInterval(4.0)
+        focusWindow(window, onFrameRect: onFrameRect)
+        refreshTerminalNow()
+        startTerminalPolling()
+    }
+
+    func stopTerminalPolling() {
+        terminalPollTask?.cancel()
+        terminalPollTask = nil
+    }
+
+    func refreshTerminalNow() {
+        Task { [weak self] in
+            await self?.fetchTerminalOutputOnce()
+        }
+    }
+
+    func sendTerminalCommand(_ command: String) {
+        if !command.isEmpty {
+            let isPureASCII = command.unicodeScalars.allSatisfy { $0.value <= 0x7E }
+            if isPureASCII && command.count <= 400 {
+                client.sendText(command)
+            } else {
+                sendClipboardText(command, pasteOnMac: true)
+            }
+        }
+        client.sendKeyTap(keysym: RFBKeysym.returnKey)
+
+        if isDemoMode {
+            let echoed = command.isEmpty ? "" : "\n$ \(command)\n(demo command executed)\n$ "
+            if !echoed.isEmpty {
+                terminalOutput += echoed
+                terminalOutputVersion &+= 1
+            }
+            return
+        }
+        triggerTerminalBurstRefresh()
+    }
+
+    func sendTerminalKey(_ keysym: UInt32, modifiers: [UInt32] = []) {
+        if modifiers.isEmpty {
+            client.sendKeyTap(keysym: keysym)
+        } else {
+            client.sendKeyCombo(modifiers: modifiers, keysym: keysym)
+        }
+        triggerTerminalBurstRefresh()
+    }
+
+    func sendTerminalRawText(_ text: String, modifiers: [UInt32] = []) {
+        guard !text.isEmpty else { return }
+        client.sendText(text, modifiers: modifiers)
+        triggerTerminalBurstRefresh()
+    }
+
+    private func triggerTerminalBurstRefresh() {
+        terminalBurstUntil = Date().addingTimeInterval(4.5)
+        guard !isDemoMode else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            await self?.fetchTerminalOutputOnce()
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            await self?.fetchTerminalOutputOnce()
+        }
+    }
+
+    private func startTerminalPolling() {
+        terminalPollTask?.cancel()
+        guard !isDemoMode else { return }
+        terminalPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                let inBurst = Date() < self.terminalBurstUntil
+                let intervalNs: UInt64 = inBurst ? 450_000_000 : 1_300_000_000
+                try? await Task.sleep(nanoseconds: intervalNs)
+                guard !Task.isCancelled else { break }
+                if self.isTerminalLivePolling {
+                    await self.fetchTerminalOutputOnce()
+                }
+            }
+        }
+    }
+
+    private func fetchTerminalOutputOnce() async {
+        guard !isDemoMode, !isTerminalRefreshing else { return }
+        isTerminalRefreshing = true
+        defer { isTerminalRefreshing = false }
+
+        // 1. Live Accessibility extraction (fast ~20-60ms on macOS Terminal.app / iTerm2)
+        if let win = terminalWindow,
+           let baseURL = await resolveEffectiveCompanionBaseURL(),
+           isCompanionAccessibilityTrusted {
+            if let resp = await companion.readWindow(baseURL: baseURL, id: win.id),
+               resp.ok, !resp.text.isEmpty {
+                let cleaned = TerminalBufferCleaner.clean(resp.text)
+                if cleaned != terminalOutput || terminalSource != .accessibility {
+                    terminalOutput = cleaned
+                    terminalSource = .accessibility
+                    terminalOutputVersion &+= 1
+                }
+                return
+            }
+        }
+
+        // 2. Seamless Vision OCR fallback for GPU terminals (Ghostty/Alacritty/Kitty) or no companion
+        guard let image = frameImage else { return }
+        let crop = terminalWindow.flatMap { framebufferRect(for: $0) }
+        let ocr = await VisionTextReaderService.recognizeText(
+            in: image,
+            cropRect: crop,
+            windowID: terminalWindow?.id,
+            appName: terminalWindow?.appName ?? "Terminal",
+            title: terminalWindow?.displayTitle ?? "Shell",
+            preferredKind: .code
+        )
+        if ocr.ok, !ocr.text.isEmpty {
+            let cleaned = TerminalBufferCleaner.clean(ocr.text)
+            if cleaned != terminalOutput || terminalSource != .visionOCR {
+                terminalOutput = cleaned
+                terminalSource = .visionOCR
+                terminalOutputVersion &+= 1
+            }
+        }
+    }
+
+    func loadDemoTerminalMode() {
+        isDemoMode = true
+        let demoTerm = RemoteWindowInfo(
+            id: 101,
+            pid: 1001,
+            bundleID: "com.apple.Terminal",
+            appName: "Terminal",
+            title: "macviewer — zsh",
+            bounds: CGRect(x: 80, y: 90, width: 650, height: 520),
+            zIndex: 0,
+            isFocused: true
+        )
+        terminalWindow = demoTerm
+        focusedWindow = demoTerm
+        terminalSource = .accessibility
+        terminalOutput = """
+        Last login: Fri Dec 18 10:52:14 on ttys003
+        alex@mac ~/code/ios-tools/macviewer (task/macviewer)
+        $ swift test
+        Building for debugging...
+        Build complete! (1.12s)
+        Test Suite 'All tests' passed.
+        Executed 22 tests, with 0 failures in 4.08s
+        alex@mac ~/code/ios-tools/macviewer (task/macviewer)
+        $ git status -sb
+        ## task/macviewer...origin/task/macviewer
+        alex@mac ~/code/ios-tools/macviewer (task/macviewer)
+        $ _
+        """
+        terminalOutputVersion &+= 1
     }
 
     // MARK: - Pointer, Keyboard & Reliable macOS Shortcuts

@@ -27,6 +27,7 @@ struct RemoteSessionView: View {
     @State private var zoomCommandToken = 0
     @State private var isHUDCollapsed = false
     @State private var activeSheet: FocusSheet?
+    @State private var isTerminalModePresented = false
     @State private var dismissedLockOverlay = false
     @State private var manualUnlockPassword = ""
     @FocusState private var isUnlockFieldFocused: Bool
@@ -141,14 +142,21 @@ struct RemoteSessionView: View {
             case .apps:
                 AppSwitcherSheet(
                     controller: controller,
-                    onSelectWindow: { window, openReader in
-                        if openReader {
+                    onSelectWindow: { window, action in
+                        switch action {
+                        case .openTerminal:
+                            activeSheet = nil
+                            controller.openTerminalMode(for: window) { rect in
+                                issueZoomCommand(.frameRect(rect))
+                            }
+                            isTerminalModePresented = true
+                        case .openReader:
                             controller.focusWindow(window) { rect in
                                 issueZoomCommand(.frameRect(rect))
                             }
                             controller.readWindow(window)
                             activeSheet = .reader
-                        } else {
+                        case .frameLive:
                             activeSheet = nil
                             controller.focusWindow(window) { rect in
                                 issueZoomCommand(.frameRect(rect))
@@ -184,11 +192,32 @@ struct RemoteSessionView: View {
                 )
             }
         }
+        .fullScreenCover(isPresented: $isTerminalModePresented) {
+            TerminalModeView(
+                controller: controller,
+                onOpenApps: {
+                    isTerminalModePresented = false
+                    activeSheet = .apps
+                },
+                onShowRawScreen: {
+                    isTerminalModePresented = false
+                    if let win = controller.terminalWindow, let rect = controller.framebufferRect(for: win) {
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                },
+                onClose: {
+                    isTerminalModePresented = false
+                }
+            )
+        }
         .onAppear {
             if isDemoPreview {
                 controller.loadDemoPreviewFrame()
                 if initialDemoSheet == "apps" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .apps }
+                } else if initialDemoSheet == "terminal" {
+                    controller.loadDemoTerminalMode()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { isTerminalModePresented = true }
                 } else if initialDemoSheet == "antigravity" {
                     controller.loadDemoAntigravityReader()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
@@ -307,11 +336,21 @@ struct RemoteSessionView: View {
                 activeSheet = .apps
             }
 
-            // 2. Instant Fitted Text Reader for active window
-            dockButton(title: "Read", systemImage: "doc.plaintext", active: activeSheet == .reader) {
-                controller.isTapToReadArmed = false
-                controller.readCurrentContext()
-                activeSheet = .reader
+            // 2. Context-aware primary action: Live Terminal Mode when Terminal is active, else Fitted Reader
+            if let win = controller.focusedWindow, win.isTerminalApp {
+                dockButton(title: "Terminal", systemImage: "terminal.fill", active: isTerminalModePresented, tint: .green) {
+                    controller.isTapToReadArmed = false
+                    controller.openTerminalMode(for: win) { rect in
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                    isTerminalModePresented = true
+                }
+            } else {
+                dockButton(title: "Read", systemImage: "doc.plaintext", active: activeSheet == .reader) {
+                    controller.isTapToReadArmed = false
+                    controller.readCurrentContext()
+                    activeSheet = .reader
+                }
             }
 
             // 3. Tap-a-Window Lens: tap anywhere on desktop to fit that window's text to iPhone

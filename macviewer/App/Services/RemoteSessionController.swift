@@ -661,6 +661,42 @@ final class RemoteSessionController: ObservableObject {
         }
     }
 
+    func loadDemoAntigravityReader() {
+        let chunks = [
+            AXTextChunk(path: [0], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 100, width: 80, height: 18), text: "You said"),
+            AXTextChunk(path: [1], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 126, width: 420, height: 18), text: "current agy window looks like this in reading view. it's not readable. do another round of hillclimb on reader quality please"),
+            AXTextChunk(path: [2], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 170, width: 90, height: 18), text: "Agent said"),
+            AXTextChunk(path: [3], block: nil, role: "AXHeading", frame: CGRect(x: 320, y: 204, width: 160, height: 22), text: "What Improved"),
+            AXTextChunk(path: [4], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 238, width: 20, height: 18), text: "1. "),
+            AXTextChunk(path: [5], block: nil, role: "AXStaticText", frame: CGRect(x: 340, y: 238, width: 280, height: 18), text: "Multi-Column Layout & Chrome Stripping:"),
+            AXTextChunk(path: [6], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 266, width: 12, height: 18), text: "• "),
+            AXTextChunk(path: [7], block: nil, role: "AXStaticText", frame: CGRect(x: 332, y: 266, width: 420, height: 18), text: "Strips top titlebars, bottom status bars, and top-right notification banners without clipping single-pane windows."),
+            AXTextChunk(path: [8], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 300, width: 12, height: 18), text: "• "),
+            AXTextChunk(path: [9], block: nil, role: "AXStaticText", frame: CGRect(x: 332, y: 300, width: 440, height: 18), text: "Isolates the dominant reading pane so left sidebars never interleave with main content."),
+            AXTextChunk(path: [10], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 344, width: 20, height: 18), text: "2. "),
+            AXTextChunk(path: [11], block: nil, role: "AXStaticText", frame: CGRect(x: 340, y: 344, width: 290, height: 18), text: "Electron/Chromium Live AX Extractor:"),
+            AXTextChunk(path: [12], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 372, width: 12, height: 18), text: "• "),
+            AXTextChunk(path: [13], block: nil, role: "AXStaticText", frame: CGRect(x: 332, y: 372, width: 140, height: 18), text: "Activates "),
+            AXTextChunk(path: [14], block: nil, role: "AXStaticText", frame: CGRect(x: 472, y: 372, width: 160, height: 18), text: "AXManualAccessibility"),
+            AXTextChunk(path: [15], block: nil, role: "AXStaticText", frame: CGRect(x: 632, y: 372, width: 240, height: 18), text: " and joins inline bold/code spans cleanly on the same line."),
+            AXTextChunk(path: [16], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 406, width: 12, height: 18), text: "• "),
+            AXTextChunk(path: [17], block: nil, role: "AXStaticText", frame: CGRect(x: 332, y: 406, width: 440, height: 18), text: "Auto-scrolls conversations straight to the latest reply with a one-tap Latest jump button.")
+        ]
+        let text = AXTextAssembler.assemble(chunks, kind: .document)
+        self.activeReader = ReadWindowResponse(
+            ok: true,
+            windowID: 47,
+            appName: "Antigravity",
+            title: "Optimize Project For iOS",
+            source: .accessibility,
+            kind: .document,
+            text: text,
+            truncated: false,
+            capturedAt: Date(),
+            message: nil
+        )
+    }
+
     // MARK: - Rich Demo Preview Frame (Real Rendered Text + Demo Companion Windows)
 
     func loadDemoPreviewFrame() {

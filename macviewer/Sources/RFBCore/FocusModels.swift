@@ -483,7 +483,10 @@ public enum TextBlockFormatter {
             }
         }
 
-        let sorted = body.sorted { $0.normalizedRect.minX < $1.normalizedRect.minX }
+        // Compute horizontal column gutters using interior rows, ignoring any single wide
+        // bottom input/toolbar element so it cannot merge a sidebar and main pane together.
+        let columnCandidates = body.filter { !($0.normalizedRect.minY > 0.88 && $0.normalizedRect.width > 0.45) }
+        let sorted = (columnCandidates.count >= 4 ? columnCandidates : body).sorted { $0.normalizedRect.minX < $1.normalizedRect.minX }
         var columns: [[Fragment]] = []
         var right: CGFloat = -1
         for item in sorted {
@@ -605,6 +608,93 @@ public enum TextBlockFormatter {
             paragraphs.append(current)
         }
         return paragraphs.joined(separator: "\n\n")
+    }
+}
+
+// MARK: - Accessibility DOM Chunk Assembler (shared & unit-tested)
+
+public struct AXTextChunk: Equatable, Sendable {
+    public let path: [Int]
+    public let block: [Int]?
+    public let role: String
+    public let frame: CGRect
+    public let text: String
+
+    public init(path: [Int], block: [Int]?, role: String, frame: CGRect, text: String) {
+        self.path = path
+        self.block = block
+        self.role = role
+        self.frame = frame
+        self.text = text
+    }
+}
+
+public enum AXTextAssembler {
+    /// Reconstructs clean, readable paragraphs, headings, and lists from ordered macOS Accessibility text chunks,
+    /// joining inline bold/code/link spans without breaking every styled word onto its own line.
+    public static func assemble(_ ordered: [AXTextChunk], kind: ReaderPresentationKind) -> String {
+        let filtered = ordered.filter {
+            let trimmed = $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed != "(opens in external browser)"
+        }
+        guard !filtered.isEmpty else { return "" }
+        if kind == .code {
+            return filtered.map(\.text).joined(separator: "\n").trimmingCharacters(in: .newlines)
+        }
+
+        let closingPunct: Set<Character> = [")", "]", "}", ",", ".", ":", ";", "!", "?", "/"]
+        let openingPunct: Set<Character> = ["(", "[", "{", "/", "—", "–", "•"]
+        var output = ""
+        var prev: AXTextChunk?
+
+        for chunk in filtered {
+            let text = chunk.text
+            if let p = prev {
+                let sameBlock = (chunk.block != nil && chunk.block == p.block)
+                let bothHaveFrames = p.frame.height > 2 && chunk.frame.height > 2
+                let lineH = bothHaveFrames ? max(12, min(p.frame.height, chunk.frame.height)) : 18
+                let yMidDiff = abs(chunk.frame.midY - p.frame.midY)
+                let yGap = chunk.frame.minY - p.frame.maxY
+                let sameVisualLine = bothHaveFrames && yMidDiff <= lineH * 0.72 && chunk.frame.minX >= p.frame.minX - 6
+
+                let trimmedP = p.text.trimmingCharacters(in: .newlines)
+                let trimmedC = text.trimmingCharacters(in: .newlines)
+                let prevEndsSpace = trimmedP.hasSuffix(" ")
+                let prevEndsOpen = trimmedP.last.map { openingPunct.contains($0) } ?? false
+                let currStartsSpace = trimmedC.hasPrefix(" ")
+                let currStartsClose = trimmedC.first.map { closingPunct.contains($0) } ?? false
+                let prevWasBullet = trimmedP == "•" || trimmedP == "-" || trimmedP == "*"
+                    || (trimmedP.hasSuffix(".") && trimmedP.dropLast().allSatisfy(\.isNumber))
+                let currStartsBullet = trimmedC.hasPrefix("•") || trimmedC.hasPrefix("- ") || trimmedC.hasPrefix("* ")
+                    || (trimmedC.first?.isNumber == true && trimmedC.drop(while: \.isNumber).hasPrefix("."))
+                let isTurnHeader = trimmedC == "You said" || trimmedC == "Agent said" || trimmedP == "You said" || trimmedP == "Agent said"
+
+                let wrappedInlineContinuation = (!currStartsBullet && !isTurnHeader)
+                    && (prevEndsSpace || prevEndsOpen || currStartsSpace || currStartsClose || prevWasBullet)
+                    && (!bothHaveFrames || (yGap >= -lineH && yGap <= lineH * 0.9))
+
+                let isInline = !isTurnHeader && (sameBlock || sameVisualLine || wrappedInlineContinuation)
+
+                if isInline {
+                    let alreadySpaced = output.hasSuffix(" ") || currStartsSpace || prevEndsOpen || currStartsClose
+                    output += alreadySpaced ? text : (" " + text)
+                } else {
+                    let bigGap = bothHaveFrames && yGap > lineH * 0.85
+                    let isHeading = chunk.role == "AXHeading" || p.role == "AXHeading"
+                    output += (bigGap || isHeading || isTurnHeader) ? "\n\n" : "\n"
+                    output += String(text.drop(while: { $0 == " " || $0 == "\t" }))
+                }
+            } else {
+                output = String(text.drop(while: { $0 == " " || $0 == "\t" }))
+            }
+            prev = chunk
+        }
+
+        let cleaned = output
+            .replacingOccurrences(of: " ():", with: ":")
+            .replacingOccurrences(of: " ()", with: "")
+            .replacingOccurrences(of: "\n\n\n+", with: "\n\n", options: .regularExpression)
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

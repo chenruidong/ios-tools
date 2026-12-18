@@ -146,7 +146,7 @@ struct WindowReaderSheet: View {
                         documentReaderScroll(reader: reader)
                     }
 
-                    if presentationKind == .code {
+                    if presentationKind == .code || (reader.text.count > 900) {
                         Button {
                             proxy.scrollTo("reader-bottom-anchor", anchor: .bottom)
                         } label: {
@@ -154,7 +154,7 @@ struct WindowReaderSheet: View {
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(.ultraThinMaterial, in: Capsule())
+                                .background(Color(red: 0.12, green: 0.14, blue: 0.18).opacity(0.88), in: Capsule())
                                 .foregroundStyle(.white)
                                 .shadow(radius: 6)
                         }
@@ -162,7 +162,8 @@ struct WindowReaderSheet: View {
                     }
                 }
                 .onAppear {
-                    if presentationKind == .code {
+                    let isConversation = reader.text.contains("You said") || reader.text.contains("Agent said")
+                    if presentationKind == .code || isConversation {
                         proxy.scrollTo("reader-bottom-anchor", anchor: .bottom)
                     }
                 }
@@ -207,6 +208,9 @@ struct WindowReaderSheet: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 8)
                 }
+                Color.clear
+                    .frame(height: 1)
+                    .id("reader-bottom-anchor")
             }
             .padding(18)
         }

@@ -407,7 +407,7 @@ final class MacWindowBridge {
 
     private struct Pane {
         let weight: CGFloat
-        var chunks: [(path: [Int], block: [Int]?, text: String)] = []
+        var chunks: [AXTextChunk] = []
         var bytes = 0
         var truncated = false
         var score: CGFloat { weight * CGFloat(bytes) }
@@ -434,7 +434,7 @@ final class MacWindowBridge {
         let containers: Set<String> = ["AXWebArea", "AXScrollArea", "AXTextArea"]
         let blocks: Set<String> = ["AXHeading", "AXParagraph", "AXListItem"]
         let leaves: Set<String> = ["AXHeading", "AXLink", "AXListMarker", "AXWebArea", "AXParagraph"]
-        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXSizeAttribute, kAXChildrenAttribute] as CFArray
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXSizeAttribute, kAXPositionAttribute, kAXChildrenAttribute] as CFArray
         typealias Node = (element: AXUIElement, path: [Int], pane: Int, block: [Int]?)
         var queue: [Node] = [(root, [], 0, nil)]
         var seenHashes = Set<CFHashCode>([CFHash(root)])
@@ -452,7 +452,7 @@ final class MacWindowBridge {
             AXUIElementSetMessagingTimeout(element, min(0.06, Float(remaining)))
             var result: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(element, attributes, [], &result) == .success,
-                  let values = result as? [AnyObject], values.count == 4,
+                  let values = result as? [AnyObject], values.count == 5,
                   let role = values[0] as? String, !ignored.contains(role),
                   !(path.isEmpty && role == "AXApplication"),
                   !(path.count > 0 && role == "AXApplication"),
@@ -462,10 +462,15 @@ final class MacWindowBridge {
             if CFGetTypeID(values[2]) == AXValueGetTypeID() {
                 AXValueGetValue(values[2] as! AXValue, .cgSize, &size)
             }
+            var pos = CGPoint.zero
+            if CFGetTypeID(values[3]) == AXValueGetTypeID() {
+                AXValueGetValue(values[3] as! AXValue, .cgPoint, &pos)
+            }
+            let frame = CGRect(origin: pos, size: size)
             let width = size.width / max(1, window.width)
             let height = size.height / max(1, window.height)
             let container = containers.contains(role)
-            let children = values[3] as? [AXUIElement] ?? []
+            let children = values[4] as? [AXUIElement] ?? []
             if width > 0 && width < 0.32 && (container || (role == "AXGroup" && height > 0.45)) { continue }
 
             let subrole = values[1] as? String ?? ""
@@ -486,6 +491,8 @@ final class MacWindowBridge {
                 }
             }
             if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let trimmedNoise = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedNoise == "(opens in external browser)" { continue }
                 let space = maxTextBytes - panes[pane].bytes - (panes[pane].chunks.isEmpty ? 0 : 1)
                 guard space > 0 else { panes[pane].truncated = true; continue }
                 var chunk = text
@@ -494,7 +501,7 @@ final class MacWindowBridge {
                     chunk = clipped(text, to: space, keepTail: kind == .code)
                 }
                 panes[pane].bytes += chunk.utf8.count + (panes[pane].chunks.isEmpty ? 0 : 1)
-                panes[pane].chunks.append((path, block, chunk))
+                panes[pane].chunks.append(AXTextChunk(path: path, block: block, role: role, frame: frame, text: chunk))
                 continue
             }
             guard !children.isEmpty else { continue }
@@ -511,17 +518,8 @@ final class MacWindowBridge {
 
         guard let best = panes.max(by: { $0.score < $1.score }) else { return ("", limited) }
         let ordered = best.chunks.sorted { $0.path.lexicographicallyPrecedes($1.path) }
-        var output = ""
-        var previousBlock: [Int]?
-        for chunk in ordered {
-            if !output.isEmpty {
-                let inline = chunk.block != nil && chunk.block == previousBlock && kind == .document
-                output += inline ? " " : "\n"
-            }
-            output += chunk.text
-            previousBlock = chunk.block
-        }
-        return (output.trimmingCharacters(in: .newlines), limited || best.truncated)
+        let formatted = AXTextAssembler.assemble(ordered, kind: kind)
+        return (formatted, limited || best.truncated)
     }
 
     private func copyAXString(_ element: AXUIElement, attribute: CFString) -> String? {

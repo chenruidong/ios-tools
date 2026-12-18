@@ -189,6 +189,9 @@ struct RemoteSessionView: View {
                 controller.loadDemoPreviewFrame()
                 if initialDemoSheet == "apps" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .apps }
+                } else if initialDemoSheet == "antigravity" {
+                    controller.loadDemoAntigravityReader()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
                 } else if initialDemoSheet == "reader" {
                     controller.readCurrentContext()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }

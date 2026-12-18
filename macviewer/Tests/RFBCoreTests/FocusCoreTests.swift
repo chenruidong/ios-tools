@@ -174,4 +174,32 @@ final class FocusCoreTests: XCTestCase {
         let legacyDecoded = try JSONDecoder().decode(CompanionStatus.self, from: Data(legacyJSON.utf8))
         XCTAssertFalse(legacyDecoded.screenLocked)
     }
+
+    func testAXTextAssemblerJoinsInlineElectronSpansCleanly() {
+        let chunks = [
+            AXTextChunk(path: [0], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 100, width: 80, height: 18), text: "Agent said"),
+            AXTextChunk(path: [1], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 130, width: 150, height: 18), text: "Installed and launched "),
+            AXTextChunk(path: [2], block: nil, role: "AXStaticText", frame: CGRect(x: 470, y: 130, width: 80, height: 18), text: "MacViewer"),
+            AXTextChunk(path: [3], block: nil, role: "AXStaticText", frame: CGRect(x: 550, y: 130, width: 12, height: 18), text: " ("),
+            AXTextChunk(path: [4], block: nil, role: "AXStaticText", frame: CGRect(x: 562, y: 130, width: 160, height: 18), text: "local.personal.MacViewer"),
+            AXTextChunk(path: [5], block: nil, role: "AXStaticText", frame: CGRect(x: 722, y: 130, width: 70, height: 18), text: ") on your "),
+            AXTextChunk(path: [6], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 150, width: 70, height: 18), text: "iPhone 17"),
+            AXTextChunk(path: [7], block: nil, role: "AXStaticText", frame: CGRect(x: 390, y: 150, width: 110, height: 18), text: " over Tailscale!"),
+            AXTextChunk(path: [8], block: nil, role: "AXStaticText", frame: CGRect(x: 320, y: 188, width: 12, height: 18), text: "• "),
+            AXTextChunk(path: [9], block: nil, role: "AXStaticText", frame: CGRect(x: 332, y: 188, width: 110, height: 18), text: "What was stuck:"),
+            AXTextChunk(path: [10], block: nil, role: "AXStaticText", frame: CGRect(x: 442, y: 188, width: 220, height: 18), text: " Tailscale ping succeeded."),
+            AXTextChunk(path: [11], block: nil, role: "AXStaticText", frame: CGRect(x: 662, y: 188, width: 120, height: 18), text: "(opens in external browser)")
+        ]
+        let rendered = AXTextAssembler.assemble(chunks, kind: .document)
+        XCTAssertEqual(
+            rendered,
+            """
+            Agent said
+
+            Installed and launched MacViewer (local.personal.MacViewer) on your iPhone 17 over Tailscale!
+
+            • What was stuck: Tailscale ping succeeded.
+            """
+        )
+    }
 }

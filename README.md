@@ -6,6 +6,7 @@ A collection of small, single-purpose iOS apps I build for personal use. Each to
 
 | Directory | App | Description |
 | --- | --- | --- |
+| [`dashboard/`](dashboard/) | **Dashboard** | Lightweight `apps-dashboard` iPhone & iPad viewer with user-pasted Mac URLs (no hardcoded tailnet addresses), automatic default-first `/healthz` failover, manual Mac switching, pull-to-refresh, and `SFSafariViewController` / external Safari handling for app card links. |
 | [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving iPhone & iPad scratchpad with one-tap **Paste** (no long-press or paste permission prompt), **Copy All**, **Clear** with Undo, an adaptive multi-note switcher (macOS-style floating stack on iPhone, bottom-bar button + right-side panel on iPad), and iPhone **Action Button** support (`New Note`). |
 
 ## Quick Start

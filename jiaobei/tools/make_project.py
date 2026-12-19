@@ -107,7 +107,7 @@ for scope in ["project", "app", "tests"]:
                 'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Jiaobei"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = App/Info.plist; "
-                'INFOPLIST_KEY_CFBundleDisplayName = "Jiaobei"; '
+                'INFOPLIST_KEY_CFBundleDisplayName = "筊杯"; '
                 "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
                 "CURRENT_PROJECT_VERSION = 1; "

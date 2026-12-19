@@ -42,6 +42,11 @@ Optionally copy `.env.local.example` to `.env.local` if you want to pin a specif
   scripts/deploy.sh notepad --no-build
   DEVICE=<coredevice-uuid> scripts/deploy.sh notepad
   ```
+- **CLI TestFlight upload** (using an App Store Connect API key in `~/.appstoreconnect/config.env`):
+  ```bash
+  scripts/testflight.sh jiaobei
+  scripts/testflight.sh jiaobei --no-archive
+  ```
 
 ## Adding a New Tool
 

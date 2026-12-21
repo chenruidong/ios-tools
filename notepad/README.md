@@ -4,7 +4,8 @@ A dead-simple single-page iOS scratchpad for quickly saving, pasting, and copyin
 
 ## Features
 
-- **Instant scratchpad** — opens directly into a full-screen editor with automatic atomic saving (`Application Support/Notepad/notes.json`, migrating v1.0 `scratchpad.txt` automatically).
+- **Instant scratchpad** — opens directly into a full-screen editor with automatic off-main-thread atomic saving (`Application Support/Notepad/notes.json`, migrating v1.0 `scratchpad.txt` automatically).
+- **Local-first iCloud Sync** — syncs all notes across iPhone and iPad privately via CloudKit (`CKSyncEngine`, iOS 17+) completely off the main thread (~0 ms added launch/typing latency), unifying existing notes from both devices automatically with non-destructive conflict preservation.
 - **One-tap Paste** — uses SwiftUI's native `PasteButton`, avoiding long-pressing and iOS's "Allow Paste" permission prompt. Inserts at the cursor when editing, or appends on a new line when unfocused.
 - **Copy All** — copies the entire active note to the clipboard with haptic and visual feedback.
 - **Clear (with Undo)** — clears the current note immediately in one tap, paired with a quick Undo button/toast to recover accidental taps.

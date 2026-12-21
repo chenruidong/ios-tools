@@ -54,6 +54,7 @@ add("config-xcconfig", 'isa = PBXFileReference; lastKnownFileType = text.xcconfi
 add("assets", 'isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "App/Assets.xcassets"; sourceTree = "<group>";')
 add("assets-build", f'isa = PBXBuildFile; fileRef = {uid("assets")};')
 add("info-plist", 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App/Info.plist"; sourceTree = "<group>";')
+add("app-entitlements", 'isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "App/Notepad.entitlements"; sourceTree = "<group>";')
 add("controls-info-plist", 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Controls/Info.plist"; sourceTree = "<group>";')
 
 add("product-app", 'isa = PBXFileReference; explicitFileType = wrapper.application; path = "Notepad.app"; sourceTree = BUILT_PRODUCTS_DIR;')
@@ -62,7 +63,7 @@ add("product-tests", 'isa = PBXFileReference; explicitFileType = wrapper.cfbundl
 
 add("embed-controls-build", f'isa = PBXBuildFile; fileRef = {uid("product-controls")}; settings = {{ ATTRIBUTES = (RemoveHeadersOnCopy, ); }};')
 
-add("group-app", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in app_files) + f',{uid("assets")},{uid("info-plist")}); name = App; sourceTree = "<group>";')
+add("group-app", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in app_files) + f',{uid("assets")},{uid("info-plist")},{uid("app-entitlements")}); name = App; sourceTree = "<group>";')
 add("group-shared", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in shared_files) + '); name = Shared; sourceTree = "<group>";')
 add("group-controls", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in controls_files) + f',{uid("controls-info-plist")}); name = Controls; sourceTree = "<group>";')
 add("group-tests", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in test_files) + '); name = Tests; sourceTree = "<group>";')
@@ -125,11 +126,12 @@ for scope in ["project", "app", "controls", "tests"]:
                 'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = App/Info.plist; "
+                "CODE_SIGN_ENTITLEMENTS = App/Notepad.entitlements; "
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad"; '
                 "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
-                "CURRENT_PROJECT_VERSION = 4; "
-                "MARKETING_VERSION = 1.3.0; "
+                "CURRENT_PROJECT_VERSION = 5; "
+                "MARKETING_VERSION = 1.4.0; "
                 "CODE_SIGN_STYLE = Automatic; "
             )
         elif scope == "controls":
@@ -140,8 +142,8 @@ for scope in ["project", "app", "controls", "tests"]:
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = Controls/Info.plist; "
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad Controls"; '
-                "CURRENT_PROJECT_VERSION = 4; "
-                "MARKETING_VERSION = 1.3.0; "
+                "CURRENT_PROJECT_VERSION = 5; "
+                "MARKETING_VERSION = 1.4.0; "
                 "SKIP_INSTALL = YES; "
                 "APPLICATION_EXTENSION_API_ONLY = YES; "
                 'LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); '

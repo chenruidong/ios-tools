@@ -59,6 +59,7 @@ final class NotepadTests: XCTestCase {
         store.selectNote(id: firstID)
         XCTAssertEqual(store.activeNoteID, firstID)
         XCTAssertEqual(store.text, "Shopping list\nMilk\nEggs")
+        store.saveNow()
 
         // Reload from disk preserves both notes and active selection
         let reloaded = ScratchpadStore(directoryURL: tempDir)
@@ -148,6 +149,7 @@ final class NotepadTests: XCTestCase {
         XCTAssertTrue(store.clear())
         XCTAssertEqual(store.text, "")
         XCTAssertTrue(store.canUndo)
+        store.saveNow()
 
         let reloadedCleared = ScratchpadStore(directoryURL: tempDir)
         XCTAssertEqual(reloadedCleared.text, "")
@@ -156,6 +158,7 @@ final class NotepadTests: XCTestCase {
         XCTAssertEqual(store.text, "Keep me safe")
         XCTAssertEqual(restoredRange, NSRange(location: 12, length: 0))
         XCTAssertFalse(store.canUndo)
+        store.saveNow()
 
         let reloadedRestored = ScratchpadStore(directoryURL: tempDir)
         XCTAssertEqual(reloadedRestored.text, "Keep me safe")
@@ -195,4 +198,167 @@ final class NotepadTests: XCTestCase {
         XCTAssertFalse(NotepadURL.isNewNote(URL(string: "notepad://other")!))
         XCTAssertFalse(NotepadURL.isNewNote(URL(string: "https://example.com/new")!))
     }
+
+    // MARK: - iCloud Sync & Unified Merge Tests
+
+    func testUnifiedMergePreservesExistingNotesFromBothDevices() {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_300)
+
+        let iPhoneNote = NoteItem(text: "iPhone note", createdAt: t1, updatedAt: t1)
+        let iPadNote = NoteItem(text: "iPad note", createdAt: t2, updatedAt: t2)
+        let newerIPadNote = NoteItem(text: "Newer iPad note", createdAt: t3, updatedAt: t3)
+
+        let result = NoteMergeEngine.mergeRemote(
+            localNotes: [iPhoneNote],
+            activeNoteID: iPhoneNote.id,
+            remoteUpserts: [iPadNote, newerIPadNote],
+            remoteDeletes: [],
+            pendingDeletes: [],
+            untouchedInitialPlaceholderID: nil
+        )
+
+        XCTAssertTrue(result.didChange)
+        XCTAssertFalse(result.replacedPlaceholder)
+        XCTAssertEqual(result.notes.count, 3)
+        XCTAssertEqual(result.notes.map(\.id), [newerIPadNote.id, iPadNote.id, iPhoneNote.id])
+        // Active note stays focused on what the user was viewing
+        XCTAssertEqual(result.activeNoteID, iPhoneNote.id)
+    }
+
+    func testRemoteSyncReplacesUntouchedBlankPlaceholder() {
+        let store = ScratchpadStore(directoryURL: tempDir)
+        XCTAssertEqual(store.notes.count, 1)
+        XCTAssertTrue(store.notes[0].isBlank)
+
+        let remoteNote = NoteItem(
+            text: "Synced from iPhone",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_500),
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_500)
+        )
+        store.applyRemoteChanges(upserted: [remoteNote], deleted: [])
+
+        XCTAssertEqual(store.notes.count, 1)
+        XCTAssertEqual(store.activeNoteID, remoteNote.id)
+        XCTAssertEqual(store.text, "Synced from iPhone")
+    }
+
+    func testRemoteUpdateUpdatesActiveNoteWithoutTriggeringUploadLoop() {
+        let spy = SpySyncCoordinator()
+        let store = ScratchpadStore(directoryURL: tempDir, syncCoordinator: spy)
+        store.text = "Original text"
+        let id = store.activeNoteID
+        let createdAt = store.notes[0].createdAt
+        let remoteTime = Date().addingTimeInterval(60)
+        spy.reset()
+
+        let remoteUpdated = NoteItem(id: id, text: "Edited on iPad", createdAt: createdAt, updatedAt: remoteTime)
+        store.applyRemoteChanges(upserted: [remoteUpdated], deleted: [])
+
+        XCTAssertEqual(store.text, "Edited on iPad")
+        XCTAssertTrue(spy.changedEvents.isEmpty, "Applying a remote update must not re-enqueue an upload")
+    }
+
+    func testRemoteUpdateIgnoresStaleOlderVersion() {
+        let store = ScratchpadStore(directoryURL: tempDir)
+        store.text = "Newer local edit"
+        let id = store.activeNoteID
+        let olderTime = Date().addingTimeInterval(-300)
+
+        let staleRemote = NoteItem(id: id, text: "Stale remote text", createdAt: olderTime, updatedAt: olderTime)
+        store.applyRemoteChanges(upserted: [staleRemote], deleted: [])
+
+        XCTAssertEqual(store.text, "Newer local edit")
+    }
+
+    func testConflictResolutionPreservesBothNonEmptyDivergentEdits() {
+        let id = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let local = NoteItem(id: id, text: "Edited offline on iPhone", createdAt: t0, updatedAt: t0.addingTimeInterval(20))
+        let server = NoteItem(id: id, text: "Edited offline on iPad", createdAt: t0, updatedAt: t0.addingTimeInterval(10))
+
+        let res = NoteMergeEngine.resolveConflict(local: local, server: server)
+        XCTAssertEqual(res.resolvedPrimary.id, id)
+        XCTAssertEqual(res.resolvedPrimary.text, "Edited offline on iPhone")
+        XCTAssertTrue(res.shouldReuploadPrimary)
+        XCTAssertNotNil(res.conflictCopy)
+        XCTAssertEqual(res.conflictCopy?.text, "Edited offline on iPad")
+        XCTAssertNotEqual(res.conflictCopy?.id, id)
+    }
+
+    func testPendingLocalDeleteNotResurrectedByStaleFetch() {
+        let noteA = NoteItem(text: "Keep me")
+        let deletedB = NoteItem(text: "Deleted locally")
+
+        let result = NoteMergeEngine.mergeRemote(
+            localNotes: [noteA],
+            activeNoteID: noteA.id,
+            remoteUpserts: [deletedB],
+            remoteDeletes: [],
+            pendingDeletes: [deletedB.id],
+            untouchedInitialPlaceholderID: nil
+        )
+
+        XCTAssertFalse(result.didChange)
+        XCTAssertEqual(result.notes.map(\.id), [noteA.id])
+    }
+
+    func testSyncCoordinatorReceivesEditPasteClearDeleteSignals() {
+        let spy = SpySyncCoordinator()
+        let store = ScratchpadStore(directoryURL: tempDir, syncCoordinator: spy)
+        store.startSyncIfNeeded()
+        XCTAssertTrue(spy.started)
+
+        // Typing emits debounced (non-immediate) change
+        store.text = "Hello"
+        XCTAssertEqual(spy.changedEvents.last?.immediate, false)
+
+        // Paste emits immediate change
+        store.insertPasted(" world", at: NSRange(location: 5, length: 0), isFocused: true)
+        XCTAssertEqual(spy.changedEvents.last?.immediate, true)
+
+        // Clear emits immediate blank change
+        XCTAssertTrue(store.clear())
+        XCTAssertEqual(spy.changedEvents.last?.isBlank, true)
+        XCTAssertEqual(spy.changedEvents.last?.immediate, true)
+
+        // Delete emits delete signal
+        let idToDelete = store.activeNoteID
+        store.deleteNote(id: idToDelete)
+        XCTAssertEqual(spy.deletedIDs, [idToDelete])
+    }
+}
+
+@MainActor
+private final class SpySyncCoordinator: NotesSyncCoordinating {
+    struct ChangeEvent {
+        let id: UUID
+        let isBlank: Bool
+        let immediate: Bool
+    }
+
+    var started = false
+    var changedEvents: [ChangeEvent] = []
+    var flushedIDs: [UUID] = []
+    var deletedIDs: [UUID] = []
+    var fetchReasons: [String] = []
+    var backgroundFlushed = false
+
+    func reset() {
+        changedEvents.removeAll()
+        flushedIDs.removeAll()
+        deletedIDs.removeAll()
+        fetchReasons.removeAll()
+        backgroundFlushed = false
+    }
+
+    func start(store: ScratchpadStore) { started = true }
+    func noteDidChange(id: UUID, isBlank: Bool, immediate: Bool) {
+        changedEvents.append(ChangeEvent(id: id, isBlank: isBlank, immediate: immediate))
+    }
+    func flushPendingChangeIfNeeded(id: UUID) { flushedIDs.append(id) }
+    func noteDidDelete(id: UUID) { deletedIDs.append(id) }
+    func fetchChangesIfNeeded(reason: String) { fetchReasons.append(reason) }
+    func flushForBackground() { backgroundFlushed = true }
 }

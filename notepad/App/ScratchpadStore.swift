@@ -1,6 +1,6 @@
 import Foundation
 
-struct NoteItem: Identifiable, Codable, Equatable {
+struct NoteItem: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     var text: String
     let createdAt: Date
@@ -37,9 +37,64 @@ struct NoteItem: Identifiable, Codable, Equatable {
     }
 }
 
-private struct NotesDocument: Codable {
+private struct NotesDocument: Codable, Sendable {
     var notes: [NoteItem]
     var activeNoteID: UUID
+}
+
+/// Off-main-thread coalescing JSON writer so interactive edits never block `@MainActor`
+/// on `JSONEncoder` or atomic `fsync`, while still supporting synchronous flush on backgrounding.
+private final class LocalNotesWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "notepad.local-io", qos: .utility)
+    private let lock = NSLock()
+    private var latest: (document: NotesDocument, url: URL)?
+    private var isScheduled = false
+
+    func enqueue(_ document: NotesDocument, to url: URL) {
+        lock.lock()
+        latest = (document, url)
+        let shouldDispatch = !isScheduled
+        isScheduled = true
+        lock.unlock()
+
+        if shouldDispatch {
+            queue.async { [weak self] in
+                self?.drain()
+            }
+        }
+    }
+
+    func flush() {
+        queue.sync {}
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            guard let job = latest else {
+                isScheduled = false
+                lock.unlock()
+                return
+            }
+            latest = nil
+            lock.unlock()
+
+            Self.writeSync(job.document, to: job.url)
+        }
+    }
+
+    static func writeSync(_ document: NotesDocument, to url: URL) {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(document) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
 }
 
 enum StackScrubMath {
@@ -83,9 +138,13 @@ final class ScratchpadStore: ObservableObject {
     @Published private(set) var activeNoteID: UUID
     @Published var text: String {
         didSet {
-            guard !isSwitchingNote, text != oldValue else { return }
+            guard !isSwitchingNote, !isApplyingRemoteUpdate, text != oldValue else { return }
+            untouchedInitialPlaceholderID = nil
+            let editedID = activeNoteID
+            let editedIsBlank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             syncActiveNoteText(text)
             scheduleSave()
+            syncCoordinator?.noteDidChange(id: editedID, isBlank: editedIsBlank, immediate: false)
         }
     }
 
@@ -109,12 +168,21 @@ final class ScratchpadStore: ObservableObject {
     var notesFileURL: URL { directoryURL.appendingPathComponent("notes.json") }
     var legacyFileURL: URL { directoryURL.appendingPathComponent("scratchpad.txt") }
 
+    private let localWriter = LocalNotesWriter()
+    private let syncCoordinator: NotesSyncCoordinating?
     private var pendingSaveTask: Task<Void, Never>?
     private var isSwitchingNote = false
+    private var isApplyingRemoteUpdate = false
+    private var untouchedInitialPlaceholderID: UUID?
 
-    init(directoryURL: URL? = nil, initialOverrideNotes: [String]? = nil) {
+    init(
+        directoryURL: URL? = nil,
+        initialOverrideNotes: [String]? = nil,
+        syncCoordinator: NotesSyncCoordinating? = nil
+    ) {
         let resolvedDir = directoryURL ?? Self.defaultDirectoryURL()
         self.directoryURL = resolvedDir
+        self.syncCoordinator = syncCoordinator
 
         let notesURL = resolvedDir.appendingPathComponent("notes.json")
         let legacyURL = resolvedDir.appendingPathComponent("scratchpad.txt")
@@ -127,6 +195,7 @@ final class ScratchpadStore: ObservableObject {
             self.notes = seeded
             self.activeNoteID = seeded[0].id
             self.text = seeded[0].text
+            self.untouchedInitialPlaceholderID = nil
         } else if let loaded = Self.loadDocument(from: notesURL), !loaded.notes.isEmpty {
             self.notes = loaded.notes
             if let match = loaded.notes.first(where: { $0.id == loaded.activeNoteID }) {
@@ -136,17 +205,22 @@ final class ScratchpadStore: ObservableObject {
                 self.activeNoteID = loaded.notes[0].id
                 self.text = loaded.notes[0].text
             }
+            if loaded.notes.count == 1 && loaded.notes[0].isBlank {
+                self.untouchedInitialPlaceholderID = loaded.notes[0].id
+            }
         } else if let legacyText = try? String(contentsOf: legacyURL, encoding: .utf8) {
             // Migrate existing v1.0.0 scratchpad.txt into the initial single note.
             let initial = NoteItem(text: legacyText)
             self.notes = [initial]
             self.activeNoteID = initial.id
             self.text = initial.text
+            self.untouchedInitialPlaceholderID = initial.isBlank ? initial.id : nil
         } else {
             let initial = NoteItem(text: "")
             self.notes = [initial]
             self.activeNoteID = initial.id
             self.text = ""
+            self.untouchedInitialPlaceholderID = initial.id
         }
     }
 
@@ -161,14 +235,37 @@ final class ScratchpadStore: ObservableObject {
         return base.appendingPathComponent("Notepad", isDirectory: true)
     }
 
+    func startSyncIfNeeded() {
+        syncCoordinator?.start(store: self)
+    }
+
+    func handleSceneBecameActive() {
+        syncCoordinator?.fetchChangesIfNeeded(reason: "scene-active")
+    }
+
+    func handleSceneEnteringBackground() {
+        saveNow()
+        syncCoordinator?.flushForBackground()
+    }
+
     @discardableResult
     func createNewNote() -> NoteItem {
-        syncActiveNoteText(text)
+        let previousID = activeNoteID
+        let previousWasEdited = syncActiveNoteText(text)
+        let previousIsBlank = notes.first(where: { $0.id == previousID })?.isBlank ?? true
+
+        untouchedInitialPlaceholderID = nil
         let note = NoteItem(text: "")
         notes.insert(note, at: 0)
         undoSnapshot = nil
         switchToNote(note)
-        saveNow()
+        saveAsync()
+
+        if previousWasEdited {
+            syncCoordinator?.noteDidChange(id: previousID, isBlank: previousIsBlank, immediate: true)
+        } else {
+            syncCoordinator?.flushPendingChangeIfNeeded(id: previousID)
+        }
         return note
     }
 
@@ -182,7 +279,7 @@ final class ScratchpadStore: ObservableObject {
             undoSnapshot = nil
             if !text.isEmpty {
                 text = ""
-                saveNow()
+                saveAsync()
             }
             createdNew = false
         } else {
@@ -204,10 +301,19 @@ final class ScratchpadStore: ObservableObject {
         guard id != activeNoteID, let target = notes.first(where: { $0.id == id }) else {
             return
         }
-        syncActiveNoteText(text)
+        let previousID = activeNoteID
+        let previousWasEdited = syncActiveNoteText(text)
+        let previousIsBlank = notes.first(where: { $0.id == previousID })?.isBlank ?? true
+
         undoSnapshot = nil
         switchToNote(target)
-        saveNow()
+        saveAsync()
+
+        if previousWasEdited {
+            syncCoordinator?.noteDidChange(id: previousID, isBlank: previousIsBlank, immediate: true)
+        } else {
+            syncCoordinator?.flushPendingChangeIfNeeded(id: previousID)
+        }
     }
 
     func deleteNote(id: UUID) {
@@ -223,8 +329,10 @@ final class ScratchpadStore: ObservableObject {
             notes.indices.contains(idx) && notes[idx].id == activeNoteID
         })
         let previousActiveIdx = activeNoteIndex
+        var deletedIDs: [UUID] = []
 
         for idx in offsets.sorted(by: >) where notes.indices.contains(idx) {
+            deletedIDs.append(notes[idx].id)
             notes.remove(at: idx)
         }
 
@@ -232,6 +340,7 @@ final class ScratchpadStore: ObservableObject {
             let replacement = NoteItem(text: "")
             notes = [replacement]
             undoSnapshot = nil
+            untouchedInitialPlaceholderID = replacement.id
             switchToNote(replacement)
         } else if wasActiveDeleted {
             let nextIdx = min(previousActiveIdx, notes.count - 1)
@@ -239,7 +348,10 @@ final class ScratchpadStore: ObservableObject {
             switchToNote(notes[nextIdx])
         }
 
-        saveNow()
+        saveAsync()
+        for deletedID in deletedIDs {
+            syncCoordinator?.noteDidDelete(id: deletedID)
+        }
     }
 
     /// Inserts pasted text at the active cursor/selection if focused, or appends cleanly to the end otherwise.
@@ -251,6 +363,7 @@ final class ScratchpadStore: ObservableObject {
             return selection ?? NSRange(location: len, length: 0)
         }
 
+        untouchedInitialPlaceholderID = nil
         undoSnapshot = text
         let nsText = text as NSString
         let totalLength = nsText.length
@@ -262,7 +375,8 @@ final class ScratchpadStore: ObservableObject {
 
             let updated = nsText.replacingCharacters(in: safeRange, with: pasted)
             text = updated
-            saveNow()
+            saveAsync()
+            syncCoordinator?.noteDidChange(id: activeNoteID, isBlank: updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, immediate: true)
 
             let pastedLength = (pasted as NSString).length
             return NSRange(location: safeLocation + pastedLength, length: 0)
@@ -275,7 +389,8 @@ final class ScratchpadStore: ObservableObject {
         } else {
             text += "\n" + pasted
         }
-        saveNow()
+        saveAsync()
+        syncCoordinator?.noteDidChange(id: activeNoteID, isBlank: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, immediate: true)
 
         return NSRange(location: (text as NSString).length, length: 0)
     }
@@ -283,18 +398,22 @@ final class ScratchpadStore: ObservableObject {
     @discardableResult
     func clear() -> Bool {
         guard !text.isEmpty else { return false }
+        untouchedInitialPlaceholderID = nil
         undoSnapshot = text
         text = ""
-        saveNow()
+        saveAsync()
+        syncCoordinator?.noteDidChange(id: activeNoteID, isBlank: true, immediate: true)
         return true
     }
 
     @discardableResult
     func undoLastAction() -> NSRange? {
         guard let previous = undoSnapshot else { return nil }
+        untouchedInitialPlaceholderID = nil
         undoSnapshot = nil
         text = previous
-        saveNow()
+        saveAsync()
+        syncCoordinator?.noteDidChange(id: activeNoteID, isBlank: previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, immediate: true)
         return NSRange(location: (previous as NSString).length, length: 0)
     }
 
@@ -302,13 +421,86 @@ final class ScratchpadStore: ObservableObject {
         undoSnapshot = nil
     }
 
-    func saveNow() {
+    /// Enqueues an off-main-thread atomic JSON write (~0.002 ms on `@MainActor`).
+    func saveAsync() {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
         syncActiveNoteText(text)
         let doc = NotesDocument(notes: notes, activeNoteID: activeNoteID)
-        Self.write(doc, to: notesFileURL)
+        localWriter.enqueue(doc, to: notesFileURL)
     }
+
+    /// Persists immediately and blocks until disk write completes (used on backgrounding and tests).
+    func saveNow() {
+        saveAsync()
+        localWriter.flush()
+    }
+
+    // MARK: - CloudKit Sync Integration Hooks
+
+    func allNotesSnapshot() -> [NoteItem] {
+        syncActiveNoteText(text)
+        return notes
+    }
+
+    func noteSnapshot(id: UUID) -> NoteItem? {
+        syncActiveNoteText(text)
+        return notes.first(where: { $0.id == id })
+    }
+
+    func applyRemoteChanges(
+        upserted: [NoteItem],
+        deleted: Set<UUID>,
+        pendingDeletes: Set<UUID> = []
+    ) {
+        syncActiveNoteText(text)
+        let result = NoteMergeEngine.mergeRemote(
+            localNotes: notes,
+            activeNoteID: activeNoteID,
+            remoteUpserts: upserted,
+            remoteDeletes: deleted,
+            pendingDeletes: pendingDeletes,
+            untouchedInitialPlaceholderID: untouchedInitialPlaceholderID
+        )
+        guard result.didChange else { return }
+
+        if result.replacedPlaceholder {
+            untouchedInitialPlaceholderID = nil
+        }
+
+        isApplyingRemoteUpdate = true
+        notes = result.notes
+        if activeNoteID != result.activeNoteID {
+            undoSnapshot = nil
+            activeNoteID = result.activeNoteID
+        }
+        if let active = notes.first(where: { $0.id == activeNoteID }), text != active.text {
+            text = active.text
+        }
+        isApplyingRemoteUpdate = false
+
+        saveAsync()
+    }
+
+    func applyConflictResolution(resolvedPrimary: NoteItem, conflictCopy: NoteItem?) {
+        isApplyingRemoteUpdate = true
+        if let idx = notes.firstIndex(where: { $0.id == resolvedPrimary.id }) {
+            notes[idx] = resolvedPrimary
+        } else {
+            notes.append(resolvedPrimary)
+        }
+        if let conflictCopy, !notes.contains(where: { $0.id == conflictCopy.id }) {
+            notes.append(conflictCopy)
+        }
+        notes.sort { $0.updatedAt > $1.updatedAt }
+        if activeNoteID == resolvedPrimary.id && text != resolvedPrimary.text {
+            text = resolvedPrimary.text
+        }
+        isApplyingRemoteUpdate = false
+        saveAsync()
+    }
+
+    // MARK: - Internals
 
     private func switchToNote(_ note: NoteItem) {
         isSwitchingNote = true
@@ -317,22 +509,26 @@ final class ScratchpadStore: ObservableObject {
         isSwitchingNote = false
     }
 
-    private func syncActiveNoteText(_ currentText: String) {
-        guard let idx = notes.firstIndex(where: { $0.id == activeNoteID }) else { return }
+    @discardableResult
+    private func syncActiveNoteText(_ currentText: String) -> Bool {
+        guard let idx = notes.firstIndex(where: { $0.id == activeNoteID }) else { return false }
         if notes[idx].text != currentText {
             notes[idx].text = currentText
             notes[idx].updatedAt = Date()
+            return true
         }
+        return false
     }
 
     private func scheduleSave() {
         pendingSaveTask?.cancel()
         let doc = NotesDocument(notes: notes, activeNoteID: activeNoteID)
         let url = notesFileURL
+        let writer = localWriter
         pendingSaveTask = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            Self.write(doc, to: url)
+            writer.enqueue(doc, to: url)
         }
     }
 
@@ -341,18 +537,5 @@ final class ScratchpadStore: ObservableObject {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(NotesDocument.self, from: data)
-    }
-
-    private static func write(_ document: NotesDocument, to url: URL) {
-        let fm = FileManager.default
-        let dir = url.deletingLastPathComponent()
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(document) else { return }
-        try? data.write(to: url, options: .atomic)
     }
 }

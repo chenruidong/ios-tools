@@ -42,6 +42,10 @@ Optionally copy `.env.local.example` to `.env.local` if you want to pin a specif
   scripts/deploy.sh notepad --no-build
   DEVICE=<coredevice-uuid> scripts/deploy.sh notepad
   ```
+- **Install macOS Notepad via Homebrew**:
+  ```bash
+  brew install --cask chenruidong/tap/notepad
+  ```
 - **CLI deploy (macOS app to `/Applications`)**:
   ```bash
   scripts/deploy-mac.sh notepad

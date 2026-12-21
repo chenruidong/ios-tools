@@ -77,6 +77,7 @@ add("app-entitlements", 'isa = PBXFileReference; lastKnownFileType = text.plist.
 add("controls-info-plist", 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Controls/Info.plist"; sourceTree = "<group>";')
 add("mac-info-plist", 'isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "MacApp/Info.plist"; sourceTree = "<group>";')
 add("mac-entitlements", 'isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "MacApp/NotepadMac.entitlements"; sourceTree = "<group>";')
+add("mac-release-entitlements", 'isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "MacApp/NotepadMacRelease.entitlements"; sourceTree = "<group>";')
 
 add("product-app", 'isa = PBXFileReference; explicitFileType = wrapper.application; path = "Notepad.app"; sourceTree = BUILT_PRODUCTS_DIR;')
 add("product-controls", 'isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = "NotepadControls.appex"; sourceTree = BUILT_PRODUCTS_DIR;')
@@ -89,7 +90,7 @@ add("embed-controls-build", f'isa = PBXBuildFile; fileRef = {uid("product-contro
 add("group-app", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in app_files) + f',{uid("assets")},{uid("info-plist")},{uid("app-entitlements")}); name = App; sourceTree = "<group>";')
 add("group-shared", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in shared_files) + '); name = Shared; sourceTree = "<group>";')
 add("group-controls", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in controls_files) + f',{uid("controls-info-plist")}); name = Controls; sourceTree = "<group>";')
-add("group-mac", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in mac_files) + f',{uid("mac-info-plist")},{uid("mac-entitlements")}); name = MacApp; sourceTree = "<group>";')
+add("group-mac", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in mac_files) + f',{uid("mac-info-plist")},{uid("mac-entitlements")},{uid("mac-release-entitlements")}); name = MacApp; sourceTree = "<group>";')
 add("group-tests", "isa = PBXGroup; children = (" + ",".join(uid(str(f.relative_to(ROOT))) for f in test_files) + '); name = Tests; sourceTree = "<group>";')
 add("group-products", f'isa = PBXGroup; children = ({uid("product-app")},{uid("product-controls")},{uid("product-tests")},{uid("product-mac-app")},{uid("product-mac-tests")}); name = Products; sourceTree = "<group>";')
 add("group-main", f'isa = PBXGroup; children = ({uid("config-xcconfig")},{uid("group-app")},{uid("group-shared")},{uid("group-controls")},{uid("group-mac")},{uid("group-tests")},{uid("group-products")}); name = Notepad; sourceTree = "<group>";')
@@ -180,27 +181,27 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
         if scope == "app":
             common += (
                 "PRODUCT_NAME = Notepad; "
-                'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad"; '
+                'PRODUCT_BUNDLE_IDENTIFIER = "$(NOTEPAD_BUNDLE_ID_PREFIX).Notepad"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = App/Info.plist; "
                 "CODE_SIGN_ENTITLEMENTS = App/Notepad.entitlements; "
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad"; '
                 "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
-                "CURRENT_PROJECT_VERSION = 5; "
-                "MARKETING_VERSION = 1.4.0; "
+                "CURRENT_PROJECT_VERSION = 6; "
+                "MARKETING_VERSION = 1.5.0; "
                 "CODE_SIGN_STYLE = Automatic; "
             )
         elif scope == "controls":
             common += (
                 "IPHONEOS_DEPLOYMENT_TARGET = 18.0; "
                 "PRODUCT_NAME = NotepadControls; "
-                'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad.Controls"; '
+                'PRODUCT_BUNDLE_IDENTIFIER = "$(NOTEPAD_BUNDLE_ID_PREFIX).Notepad.Controls"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = Controls/Info.plist; "
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad Controls"; '
-                "CURRENT_PROJECT_VERSION = 5; "
-                "MARKETING_VERSION = 1.4.0; "
+                "CURRENT_PROJECT_VERSION = 6; "
+                "MARKETING_VERSION = 1.5.0; "
                 "SKIP_INSTALL = YES; "
                 "APPLICATION_EXTENSION_API_ONLY = YES; "
                 'LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); '
@@ -209,7 +210,7 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
         elif scope == "tests":
             common += (
                 "PRODUCT_NAME = NotepadTests; "
-                'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad.Tests"; '
+                'PRODUCT_BUNDLE_IDENTIFIER = "$(NOTEPAD_BUNDLE_ID_PREFIX).Notepad.Tests"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 'BUNDLE_LOADER = "$(TEST_HOST)"; '
                 'TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Notepad.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Notepad"; '
@@ -219,7 +220,7 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
             common += (
                 "PRODUCT_NAME = Notepad; "
                 "PRODUCT_MODULE_NAME = Notepad; "
-                'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad"; '
+                'PRODUCT_BUNDLE_IDENTIFIER = "$(NOTEPAD_BUNDLE_ID_PREFIX).Notepad"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = MacApp/Info.plist; "
                 "CODE_SIGN_ENTITLEMENTS = MacApp/NotepadMac.entitlements; "
@@ -228,14 +229,14 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
                 "COMBINE_HIDPI_IMAGES = YES; "
                 "ENABLE_HARDENED_RUNTIME = YES; "
-                "CURRENT_PROJECT_VERSION = 5; "
-                "MARKETING_VERSION = 1.4.0; "
+                "CURRENT_PROJECT_VERSION = 6; "
+                "MARKETING_VERSION = 1.5.0; "
                 "CODE_SIGN_STYLE = Automatic; "
             )
         elif scope == "mac-tests":
             common += (
                 "PRODUCT_NAME = NotepadMacTests; "
-                'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Notepad.MacTests"; '
+                'PRODUCT_BUNDLE_IDENTIFIER = "$(NOTEPAD_BUNDLE_ID_PREFIX).Notepad.MacTests"; '
                 "GENERATE_INFOPLIST_FILE = YES; "
                 'BUNDLE_LOADER = "$(TEST_HOST)"; '
                 'TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Notepad.app/Contents/MacOS/Notepad"; '

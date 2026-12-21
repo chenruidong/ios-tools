@@ -5,7 +5,7 @@
 	<key>com.apple.developer.aps-environment</key>
 	<string>development</string>
 	<key>com.apple.developer.icloud-container-environment</key>
-	<string>Development</string>
+	<string>$(NOTEPAD_CLOUDKIT_ENV)</string>
 	<key>com.apple.developer.icloud-container-identifiers</key>
 	<array>
 		<string>$(NOTEPAD_CLOUDKIT_CONTAINER)</string>

@@ -43,7 +43,12 @@ fi
 if [ -n "$CALLER_PREFIX" ]; then
   BUNDLE_ID_PREFIX="$CALLER_PREFIX"
 elif [ -z "${BUNDLE_ID_PREFIX:-}" ] && [ -f "$ROOT/local.xcconfig" ]; then
-  BUNDLE_ID_PREFIX="$(awk -F= '/^[[:space:]]*BUNDLE_ID_PREFIX[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' "$ROOT/local.xcconfig")"
+  if [ -n "${BUNDLE_ID_PREFIX_KEY:-}" ]; then
+    BUNDLE_ID_PREFIX="$(awk -F= -v k="$BUNDLE_ID_PREFIX_KEY" '$0 ~ "^[[:space:]]*" k "[[:space:]]*=" {gsub(/[[:space:]]/, "", $2); print $2; exit}' "$ROOT/local.xcconfig")"
+  fi
+  if [ -z "${BUNDLE_ID_PREFIX:-}" ]; then
+    BUNDLE_ID_PREFIX="$(awk -F= '/^[[:space:]]*BUNDLE_ID_PREFIX[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' "$ROOT/local.xcconfig")"
+  fi
 fi
 BUNDLE_ID_PREFIX="${BUNDLE_ID_PREFIX:-com.example}"
 BUNDLE="${BUNDLE_ID_PREFIX}.${BUNDLE_SUFFIX}"

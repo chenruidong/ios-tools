@@ -1,7 +1,11 @@
-// Copy to local.xcconfig (gitignored) and fill in your Apple Developer Team ID
-// and preferred reverse-DNS bundle identifier prefix.
+// Local signing configuration (gitignored).
+// Copy this file to local.xcconfig and fill in your Apple Developer Team ID.
 
 DEVELOPMENT_TEAM = YOUR_TEAM_ID
-BUNDLE_ID_PREFIX = com.example
-// Optional: override if you want a team-unique CloudKit container for Notepad iCloud sync.
-// NOTEPAD_CLOUDKIT_CONTAINER = iCloud.com.example.yourteam.Notepad
+BUNDLE_ID_PREFIX = local.personal
+// Optional per-app override for Notepad (defaults to BUNDLE_ID_PREFIX):
+// NOTEPAD_BUNDLE_ID_PREFIX = com.example
+// Optional explicit CloudKit container ID for Notepad (defaults to iCloud.$(NOTEPAD_BUNDLE_ID_PREFIX).Notepad):
+// NOTEPAD_CLOUDKIT_CONTAINER = iCloud.com.example.Notepad
+// CloudKit environment for development installs (Production or Development):
+// NOTEPAD_CLOUDKIT_ENV = Production

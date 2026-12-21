@@ -19,6 +19,12 @@ A dead-simple iOS, iPadOS, and macOS scratchpad for quickly saving, pasting, cop
   - **Direct Control (iOS 18+)**: **Settings → Action Button → Controls → Choose a Control → Notepad → New Note** (also available in Control Center and Lock Screen).
   - **Shortcut**: **Settings → Action Button → Shortcut → Notepad → New Note** (also works with Siri and the Shortcuts app).
 
+## Install on macOS (Homebrew)
+
+```bash
+brew install --cask chenruidong/tap/notepad
+```
+
 ## Build, Test, and Deploy
 
 From the repository root (`ios-tools/`):
@@ -30,8 +36,11 @@ scripts/test.sh notepad
 # Build Release and install/launch on your iPhone or iPad
 scripts/deploy.sh notepad
 
-# Build Release macOS app and install/launch /Applications/Notepad.app
+# Build Release macOS app (development signing) and install/launch /Applications/Notepad.app
 scripts/deploy-mac.sh notepad
+
+# Build universal Developer ID-signed, notarized DMG for direct distribution
+SIGN_IDENTITY=<sha1> NOTARY_PROFILE=<profile> scripts/release-mac.sh notepad
 ```
 
 To regenerate the Xcode project or icons after adding files:

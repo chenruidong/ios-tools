@@ -175,6 +175,29 @@ final class CompanionClient {
         await post(url: baseURL.appendingPathComponent("v1/windows/\(id)/close"), as: WindowControlActionResponse.self)
     }
 
+    func inspectInputFocus(baseURL: URL, desktopPoint: CGPoint?) async -> InputFocusResponse? {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("v1/input-focus"), resolvingAgainstBaseURL: false)
+        if let pt = desktopPoint {
+            comps?.queryItems = [
+                URLQueryItem(name: "x", value: String(format: "%.1f", pt.x)),
+                URLQueryItem(name: "y", value: String(format: "%.1f", pt.y))
+            ]
+        }
+        guard let url = comps?.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 1.5
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return try decoder.decode(InputFocusResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - Direct Companion PTY Shell Endpoints
 
     func openPTY(baseURL: URL, request: PTYOpenRequest) async -> Result<PTYOpenResponse, Error> {

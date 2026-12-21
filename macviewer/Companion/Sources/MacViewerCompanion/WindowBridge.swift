@@ -32,7 +32,7 @@ final class MacWindowBridge {
         let trusted = AXIsProcessTrusted()
         return CompanionStatus(
             ok: true,
-            version: "1.5.0",
+            version: "1.6.0",
             sessionID: sessionID,
             hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
             screenLocked: isScreenLocked(),
@@ -524,6 +524,160 @@ final class MacWindowBridge {
             return WindowControlActionResponse(ok: true, windowID: cgWindowID, controlID: controlID)
         }
         return WindowControlActionResponse(ok: false, windowID: cgWindowID, controlID: controlID, message: "AXPress failed (\(err.rawValue)).")
+    }
+
+    /// Inspects whether the focused macOS UI element (and optionally the element at a clicked desktop
+    /// coordinate) is an editable text or password input field so iOS/iPadOS can auto-open the keyboard.
+    func inspectInputFocus(at desktopPoint: CGPoint?) -> InputFocusResponse {
+        guard AXIsProcessTrusted() else {
+            return InputFocusResponse(ok: false, isTextInput: false, message: "Accessibility not trusted.")
+        }
+
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.12)
+
+        // Resolve frontmost app for context & Electron/WebKit AX activation
+        var focusedAppElement: AXUIElement?
+        var focusedAppName: String?
+        var focusedBundleID: String?
+        var focusedPID: pid_t = -1
+
+        if let appEl = copyAXElement(systemWide, attribute: kAXFocusedApplicationAttribute as CFString) {
+            focusedAppElement = appEl
+            AXUIElementSetMessagingTimeout(appEl, 0.12)
+            AXUIElementGetPid(appEl, &focusedPID)
+            if focusedPID > 0, let running = NSRunningApplication(processIdentifier: focusedPID) {
+                focusedAppName = running.localizedName
+                focusedBundleID = running.bundleIdentifier
+            } else {
+                focusedAppName = copyAXString(appEl, attribute: kAXTitleAttribute as CFString)
+            }
+            if focusedPID > 0 {
+                ensureWebOrElectronAXActive(pid: focusedPID, bundleID: focusedBundleID)
+            }
+        }
+
+        let isTerminalApp = isTerminalIdentifier(appName: focusedAppName, bundleID: focusedBundleID)
+
+        // Helper to classify an AXUIElement (and optionally walk up 1-3 parents for static text inside inputs)
+        func classify(_ startElement: AXUIElement, maxAncestors: Int) -> (isText: Bool, isSecure: Bool, role: String?, subrole: String?, bounds: CGRect)? {
+            var current: AXUIElement? = startElement
+            for _ in 0...maxAncestors {
+                guard let el = current else { break }
+                AXUIElementSetMessagingTimeout(el, 0.08)
+                let role = copyAXString(el, attribute: kAXRoleAttribute as CFString)
+                let subrole = copyAXString(el, attribute: kAXSubroleAttribute as CFString)
+                let enabled = copyAXBool(el, attribute: kAXEnabledAttribute as CFString) ?? true
+                let editable = copyAXBool(el, attribute: "AXEditable" as CFString)
+                var valueSettable: DarwinBoolean = false
+                AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &valueSettable)
+                let bounds = elementBounds(el)
+
+                let res = InputFocusClassifier.isEditableTextInput(
+                    role: role,
+                    subrole: subrole,
+                    isEnabled: enabled,
+                    isValueSettable: valueSettable.boolValue,
+                    isEditable: editable,
+                    isTerminalApp: isTerminalApp
+                )
+                if res.isTextInput {
+                    return (true, res.isSecure, role, subrole, bounds)
+                }
+                // Stop walking up once we hit a clear non-input container or control
+                if let r = role, ["AXButton", "AXWindow", "AXApplication", "AXMenuBar", "AXMenu", "AXToolbar", "AXScrollBar"].contains(r) {
+                    return (false, false, role, subrole, bounds)
+                }
+                current = copyAXElement(el, attribute: kAXParentAttribute as CFString)
+            }
+            return nil
+        }
+
+        // 1. Check the exact element under the click coordinate first (most accurate for avoiding stale focus)
+        var hitElement: AXUIElement?
+        var hitRole: String?
+        if let pt = desktopPoint {
+            var rawHit: AXUIElement?
+            let err = AXUIElementCopyElementAtPosition(systemWide, Float(pt.x), Float(pt.y), &rawHit)
+            if err == .success, let hit = rawHit {
+                hitElement = hit
+                hitRole = copyAXString(hit, attribute: kAXRoleAttribute as CFString)
+                if let match = classify(hit, maxAncestors: 3) {
+                    if match.isText {
+                        return InputFocusResponse(
+                            ok: true,
+                            isTextInput: true,
+                            isSecure: match.isSecure,
+                            role: match.role,
+                            subrole: match.subrole,
+                            appName: focusedAppName,
+                            elementBounds: match.bounds.isEmpty ? nil : match.bounds
+                        )
+                    }
+                    // If the user explicitly clicked a button/menu/toolbar control, don't pop up keyboard
+                    if let r = hitRole, ["AXButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXRadioButton", "AXTab", "AXLink"].contains(r) {
+                        return InputFocusResponse(
+                            ok: true,
+                            isTextInput: false,
+                            isSecure: false,
+                            role: r,
+                            subrole: copyAXString(hit, attribute: kAXSubroleAttribute as CFString),
+                            appName: focusedAppName,
+                            elementBounds: match.bounds.isEmpty ? nil : match.bounds
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Check the focused UI element (critical for password sheets, web inputs, Electron editors, and Terminal)
+        let focusedEl = copyAXElement(systemWide, attribute: kAXFocusedUIElementAttribute as CFString)
+            ?? focusedAppElement.flatMap { copyAXElement($0, attribute: kAXFocusedUIElementAttribute as CFString) }
+
+        if let focusedEl, let match = classify(focusedEl, maxAncestors: 2), match.isText {
+            // If we have a click coordinate and valid focused bounds, require the click to be near the focused field
+            // (prevents false positives when clicking empty desktop space while an older text field retains focus).
+            let pointMatchesFocused: Bool
+            if let pt = desktopPoint, !match.bounds.isEmpty {
+                pointMatchesFocused = match.bounds.insetBy(dx: -24, dy: -24).contains(pt)
+            } else {
+                pointMatchesFocused = true
+            }
+            if pointMatchesFocused {
+                return InputFocusResponse(
+                    ok: true,
+                    isTextInput: true,
+                    isSecure: match.isSecure,
+                    role: match.role,
+                    subrole: match.subrole,
+                    appName: focusedAppName,
+                    elementBounds: match.bounds.isEmpty ? nil : match.bounds
+                )
+            }
+        }
+
+        return InputFocusResponse(
+            ok: true,
+            isTextInput: false,
+            isSecure: false,
+            role: hitRole ?? focusedEl.flatMap { copyAXString($0, attribute: kAXRoleAttribute as CFString) },
+            subrole: hitElement.flatMap { copyAXString($0, attribute: kAXSubroleAttribute as CFString) },
+            appName: focusedAppName,
+            elementBounds: nil
+        )
+    }
+
+    private func isTerminalIdentifier(appName: String?, bundleID: String?) -> Bool {
+        let lowerName = (appName ?? "").lowercased()
+        let lowerBundle = (bundleID ?? "").lowercased()
+        return lowerName.contains("terminal")
+            || lowerName.contains("iterm")
+            || lowerName.contains("warp")
+            || lowerName.contains("ghostty")
+            || lowerName.contains("alacritty")
+            || lowerName.contains("kitty")
+            || lowerBundle.contains("terminal")
+            || lowerBundle.contains("iterm")
     }
 
     private func ensureWebOrElectronAXActive(pid: pid_t, bundleID: String?) {

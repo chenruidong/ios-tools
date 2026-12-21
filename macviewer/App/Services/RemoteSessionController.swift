@@ -30,6 +30,16 @@ final class RemoteSessionController: ObservableObject {
     @Published private(set) var remoteClipboard: String?
     @Published var interactionMode: TouchInteractionMode = .pan
     @Published var isKeyboardVisible: Bool = false
+    @Published var isAutoKeyboardOnTextFieldEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "macviewer.auto_keyboard_on_text.v1") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "macviewer.auto_keyboard_on_text.v1")
+    }() {
+        didSet {
+            UserDefaults.standard.set(isAutoKeyboardOnTextFieldEnabled, forKey: "macviewer.auto_keyboard_on_text.v1")
+        }
+    }
     @Published var displayScaleMode: DisplayScaleMode = {
         if let raw = UserDefaults.standard.string(forKey: "macviewer.display_scale_mode.v1"),
            let saved = DisplayScaleMode(rawValue: raw) {
@@ -85,6 +95,7 @@ final class RemoteSessionController: ObservableObject {
     private var terminalBurstUntil: Date = .distantPast
     private var autoUnlockTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
+    private var inputFocusProbeTask: Task<Void, Never>?
     private var isDemoMode: Bool = false
     private var sessionPassword: String = ""
     private var hasAttemptedAutoUnlock: Bool = false
@@ -186,6 +197,7 @@ final class RemoteSessionController: ObservableObject {
         terminalPollTask?.cancel()
         autoUnlockTask?.cancel()
         toastClearTask?.cancel()
+        inputFocusProbeTask?.cancel()
         sessionPassword = ""
         isRemoteScreenLocked = false
         isAutoUnlocking = false
@@ -1016,6 +1028,56 @@ final class RemoteSessionController: ObservableObject {
 
     func tap(at remotePoint: CGPoint, count: Int = 1) {
         client.sendClick(x: Int(remotePoint.x.rounded()), y: Int(remotePoint.y.rounded()), button: .left, count: count)
+        probeTextInputFocusAfterTap(at: remotePoint)
+    }
+
+    private func probeTextInputFocusAfterTap(at remotePoint: CGPoint) {
+        inputFocusProbeTask?.cancel()
+        guard isAutoKeyboardOnTextFieldEnabled,
+              !isKeyboardVisible,
+              !isTapToReadArmed,
+              !isRemoteScreenLocked else {
+            return
+        }
+
+        if isDemoMode {
+            // In demo preview, tapping inside the demo Terminal or Notes editor opens the keyboard.
+            if let hit = DesktopCoordinateMap.hitTestWindow(
+                atFramebufferPoint: remotePoint,
+                windows: windows,
+                displays: desktopSnapshot?.displays ?? [],
+                framebufferSize: frameSize
+            ), (hit.isTerminalApp || hit.appName == "Notes") {
+                isKeyboardVisible = true
+            }
+            return
+        }
+
+        guard isCompanionAvailable && isCompanionAccessibilityTrusted,
+              let baseURL = companionBaseURL else {
+            return
+        }
+
+        let desktopPoint = DesktopCoordinateMap.desktopPoint(
+            forFramebufferPoint: remotePoint,
+            displays: desktopSnapshot?.displays ?? [],
+            framebufferSize: frameSize
+        )
+
+        inputFocusProbeTask = Task { [weak self] in
+            // Give macOS a brief moment to deliver the RFB click and update AX focus.
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard let self, !Task.isCancelled, !self.isKeyboardVisible, !self.isTapToReadArmed else { return }
+            guard let resp = await self.companion.inspectInputFocus(baseURL: baseURL, desktopPoint: desktopPoint),
+                  !Task.isCancelled,
+                  resp.ok,
+                  resp.isTextInput else {
+                return
+            }
+            if !self.isKeyboardVisible {
+                self.isKeyboardVisible = true
+            }
+        }
     }
 
     func rightClick(at remotePoint: CGPoint) {

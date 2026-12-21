@@ -326,20 +326,87 @@ public struct ReadWindowResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct InputFocusResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let isTextInput: Bool
+    public let isSecure: Bool
+    public let role: String?
+    public let subrole: String?
+    public let appName: String?
+    public let elementBounds: CGRect?
+    public let message: String?
+
+    public init(
+        ok: Bool,
+        isTextInput: Bool,
+        isSecure: Bool = false,
+        role: String? = nil,
+        subrole: String? = nil,
+        appName: String? = nil,
+        elementBounds: CGRect? = nil,
+        message: String? = nil
+    ) {
+        self.ok = ok
+        self.isTextInput = isTextInput
+        self.isSecure = isSecure
+        self.role = role
+        self.subrole = subrole
+        self.appName = appName
+        self.elementBounds = elementBounds
+        self.message = message
+    }
+}
+
+public enum InputFocusClassifier {
+    /// Determines whether an inspected macOS Accessibility element represents an editable text/password
+    /// input that should automatically bring up the iOS/iPadOS keyboard when clicked.
+    public static func isEditableTextInput(
+        role: String?,
+        subrole: String?,
+        isEnabled: Bool,
+        isValueSettable: Bool,
+        isEditable: Bool?,
+        isTerminalApp: Bool
+    ) -> (isTextInput: Bool, isSecure: Bool) {
+        guard isEnabled, let role, !role.isEmpty else {
+            return (false, false)
+        }
+        let sub = subrole ?? ""
+        let isSecure = (sub == "AXSecureTextField")
+
+        switch role {
+        case "AXTextField", "AXSearchField", "AXComboBox":
+            return (true, isSecure)
+        case "AXTextArea":
+            if isValueSettable || isEditable == true || isTerminalApp {
+                return (true, isSecure)
+            }
+            return (false, false)
+        case "AXWebArea", "AXGroup", "AXGenericElement", "AXStaticText":
+            if isEditable == true {
+                return (true, isSecure)
+            }
+            return (false, false)
+        default:
+            if isSecure {
+                return (true, true)
+            }
+            if isEditable == true && isValueSettable {
+                return (true, false)
+            }
+            return (false, false)
+        }
+    }
+}
+
 // MARK: - Coordinate Mapping (Mac Points <-> RFB Framebuffer Pixels)
 
 public enum DesktopCoordinateMap {
-    /// Maps a macOS global screen rectangle (points, top-left origin of main display)
-    /// into RFB framebuffer pixel coordinates.
-    public static func framebufferRect(
-        for windowBounds: CGRect,
+    public static func unifiedDesktopBounds(
         displays: [DesktopDisplayInfo],
         framebufferSize: CGSize
     ) -> CGRect? {
-        guard framebufferSize.width > 0, framebufferSize.height > 0,
-              windowBounds.width > 0, windowBounds.height > 0 else { return nil }
-
-        // Determine unified desktop bounds in macOS points.
+        guard framebufferSize.width > 0, framebufferSize.height > 0 else { return nil }
         let desktopBounds: CGRect
         if displays.isEmpty {
             let backing = DisplayViewportMath.estimatedBackingScale(for: framebufferSize)
@@ -352,7 +419,6 @@ public enum DesktopCoordinateMap {
         } else if displays.count == 1 {
             desktopBounds = displays[0].bounds
         } else {
-            // Check whether framebuffer matches the main display alone or the full union.
             let unionBounds = displays.reduce(displays[0].bounds) { $0.union($1.bounds) }
             if let main = displays.first(where: { $0.isMain }) ?? displays.first {
                 let mainAspect = main.bounds.width / max(1, main.bounds.height)
@@ -365,8 +431,37 @@ public enum DesktopCoordinateMap {
                 desktopBounds = unionBounds
             }
         }
-
         guard desktopBounds.width > 0, desktopBounds.height > 0 else { return nil }
+        return desktopBounds
+    }
+
+    /// Maps an RFB framebuffer pixel coordinate back into macOS global desktop points.
+    public static func desktopPoint(
+        forFramebufferPoint point: CGPoint,
+        displays: [DesktopDisplayInfo],
+        framebufferSize: CGSize
+    ) -> CGPoint? {
+        guard let desktopBounds = unifiedDesktopBounds(displays: displays, framebufferSize: framebufferSize) else {
+            return nil
+        }
+        let x = desktopBounds.minX + (point.x / framebufferSize.width) * desktopBounds.width
+        let y = desktopBounds.minY + (point.y / framebufferSize.height) * desktopBounds.height
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Maps a macOS global screen rectangle (points, top-left origin of main display)
+    /// into RFB framebuffer pixel coordinates.
+    public static func framebufferRect(
+        for windowBounds: CGRect,
+        displays: [DesktopDisplayInfo],
+        framebufferSize: CGSize
+    ) -> CGRect? {
+        guard framebufferSize.width > 0, framebufferSize.height > 0,
+              windowBounds.width > 0, windowBounds.height > 0,
+              let desktopBounds = unifiedDesktopBounds(displays: displays, framebufferSize: framebufferSize) else {
+            return nil
+        }
+
         let scaleX = framebufferSize.width / desktopBounds.width
         let scaleY = framebufferSize.height / desktopBounds.height
 

@@ -34,6 +34,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     let onZoomPercentChanged: (Int) -> Void
     let onVisibleRemoteRectChanged: (CGRect) -> Void
     let onRemoteContentFrameChanged: (CGRect) -> Void
+    let onKeyboardOverlapChanged: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> RemoteDesktopContainerView {
         let view = RemoteDesktopContainerView()
@@ -51,11 +52,13 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         view.onZoomPercentChanged = onZoomPercentChanged
         view.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
         view.onRemoteContentFrameChanged = onRemoteContentFrameChanged
+        view.onKeyboardOverlapChanged = onKeyboardOverlapChanged
         view.preferredScaleMode = displayScaleMode
         view.isTapToReadArmed = isTapToReadArmed
         view.bottomChromeInset = bottomChromeInset
         view.onKeyboardVisibilityChanged = { visible in
             DispatchQueue.main.async {
+                context.coordinator.lastKeyboardVisible = visible
                 if self.isKeyboardVisible != visible {
                     self.isKeyboardVisible = visible
                 }
@@ -79,6 +82,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         uiView.onZoomPercentChanged = onZoomPercentChanged
         uiView.onVisibleRemoteRectChanged = onVisibleRemoteRectChanged
         uiView.onRemoteContentFrameChanged = onRemoteContentFrameChanged
+        uiView.onKeyboardOverlapChanged = onKeyboardOverlapChanged
         uiView.preferredScaleMode = displayScaleMode
         uiView.isTapToReadArmed = isTapToReadArmed
         let chromeInsetChanged = abs(uiView.bottomChromeInset - bottomChromeInset) > 0.5
@@ -89,7 +93,13 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
 
         uiView.updateFrame(image: image, size: frameSize, version: frameVersion)
         uiView.setInteractionMode(interactionMode)
-        uiView.setKeyboardVisible(isKeyboardVisible)
+
+        // Only trigger responder transitions when the desired keyboard state actually changed.
+        // Never hammer becomeFirstResponder() synchronously inside updateUIView on every RFB frame.
+        if context.coordinator.lastKeyboardVisible != isKeyboardVisible {
+            context.coordinator.lastKeyboardVisible = isKeyboardVisible
+            uiView.setKeyboardVisible(isKeyboardVisible)
+        }
 
         if context.coordinator.lastZoomCommandToken != zoomCommandToken, let cmd = zoomCommand {
             context.coordinator.lastZoomCommandToken = zoomCommandToken
@@ -112,6 +122,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
 
     final class Coordinator {
         var lastZoomCommandToken: Int = 0
+        var lastKeyboardVisible: Bool = false
     }
 }
 
@@ -130,6 +141,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     var onPasteClipboard: ((String) -> Void)?
     var onOpenDraftComposer: (() -> Void)?
     var onKeyboardVisibilityChanged: ((Bool) -> Void)?
+    var onKeyboardOverlapChanged: ((CGFloat) -> Void)?
     var onZoomPercentChanged: ((Int) -> Void)?
     var onVisibleRemoteRectChanged: ((CGRect) -> Void)?
     var onRemoteContentFrameChanged: ((CGRect) -> Void)?
@@ -146,7 +158,11 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     private var hasInitializedZoom = false
     private var currentMode: TouchInteractionMode = .pan
     private var keyboardBottomInset: CGFloat = 0
+    private var desiredKeyboardVisible: Bool = false
+    private var keyboardTransitionWorkItem: DispatchWorkItem?
     private var lastReportedZoomPercent: Int = -1
+    private var lastReportedVisibleRemoteRect: CGRect = .null
+    private var lastReportedContentFrame: CGRect = .null
     private var lastTappedRemotePoint: CGPoint?
 
     // Rapid tap tracking for 0ms single-click + native double-click
@@ -250,8 +266,13 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     }
 
     private func setupKeyboardInput() {
+        // Keep the UIKeyInput responder visible (non-hidden) so UIKit on iOS/iPadOS reliably
+        // activates the keyboard scene without failing or stalling responder transitions.
         keyboardInputView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
-        keyboardInputView.isHidden = true
+        keyboardInputView.isHidden = false
+        keyboardInputView.alpha = 0.01
+        keyboardInputView.backgroundColor = .clear
+        keyboardInputView.isUserInteractionEnabled = false
         keyboardInputView.onTextInput = { [weak self] text, mods in
             self?.onTextInput?(text, mods)
         }
@@ -269,6 +290,16 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         keyboardInputView.onDismissRequested = { [weak self] in
             self?.setKeyboardVisible(false)
             self?.onKeyboardVisibilityChanged?(false)
+        }
+        keyboardInputView.onDidResignFirstResponder = { [weak self] in
+            guard let self else { return }
+            if self.desiredKeyboardVisible {
+                self.desiredKeyboardVisible = false
+                self.keyboardTransitionWorkItem?.cancel()
+                self.keyboardTransitionWorkItem = nil
+                self.updateKeyboardOverlap(0)
+                self.onKeyboardVisibilityChanged?(false)
+            }
         }
         addSubview(keyboardInputView)
     }
@@ -345,15 +376,62 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     }
 
     func setKeyboardVisible(_ visible: Bool) {
-        if visible {
-            if !keyboardInputView.isFirstResponder {
-                keyboardInputView.becomeFirstResponder()
+        desiredKeyboardVisible = visible
+        keyboardTransitionWorkItem?.cancel()
+        keyboardTransitionWorkItem = nil
+
+        // Defer responder transitions off the active SwiftUI updateUIView / UIMenu / sheet dismissal pass.
+        let work = DispatchWorkItem { [weak self] in
+            self?.applyDesiredKeyboardVisibility(remainingRetries: visible ? 3 : 0)
+        }
+        keyboardTransitionWorkItem = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    private func applyDesiredKeyboardVisibility(remainingRetries: Int) {
+        if desiredKeyboardVisible {
+            guard window != nil else {
+                if remainingRetries > 0 {
+                    scheduleKeyboardRetry(remainingRetries: remainingRetries - 1)
+                } else {
+                    desiredKeyboardVisible = false
+                    updateKeyboardOverlap(0)
+                    onKeyboardVisibilityChanged?(false)
+                }
+                return
+            }
+            if keyboardInputView.isFirstResponder {
+                return
+            }
+            let activated = keyboardInputView.becomeFirstResponder()
+            if !activated {
+                if remainingRetries > 0 {
+                    scheduleKeyboardRetry(remainingRetries: remainingRetries - 1)
+                } else {
+                    desiredKeyboardVisible = false
+                    updateKeyboardOverlap(0)
+                    onKeyboardVisibilityChanged?(false)
+                }
             }
         } else {
             if keyboardInputView.isFirstResponder {
                 keyboardInputView.resignFirstResponder()
             }
+            updateKeyboardOverlap(0)
         }
+    }
+
+    private func scheduleKeyboardRetry(remainingRetries: Int) {
+        keyboardTransitionWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.applyDesiredKeyboardVisibility(remainingRetries: remainingRetries)
+        }
+        keyboardTransitionWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    var isKeyboardInputFirstResponder: Bool {
+        keyboardInputView.isFirstResponder
     }
 
     func refreshChromeInsets() {
@@ -534,9 +612,30 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         let clamped = visibleInScreen.intersection(CGRect(origin: .zero, size: remoteSize))
         let contentFrame = screenView.convert(CGRect(origin: .zero, size: remoteSize), to: self)
         guard !clamped.isNull else { return }
+
+        let visibleChanged = lastReportedVisibleRemoteRect.isNull
+            || abs(lastReportedVisibleRemoteRect.origin.x - clamped.origin.x) > 1.0
+            || abs(lastReportedVisibleRemoteRect.origin.y - clamped.origin.y) > 1.0
+            || abs(lastReportedVisibleRemoteRect.width - clamped.width) > 1.0
+            || abs(lastReportedVisibleRemoteRect.height - clamped.height) > 1.0
+        let frameChanged = lastReportedContentFrame.isNull
+            || abs(lastReportedContentFrame.origin.x - contentFrame.origin.x) > 0.5
+            || abs(lastReportedContentFrame.origin.y - contentFrame.origin.y) > 0.5
+            || abs(lastReportedContentFrame.width - contentFrame.width) > 0.5
+            || abs(lastReportedContentFrame.height - contentFrame.height) > 0.5
+
+        guard visibleChanged || frameChanged else { return }
+        lastReportedVisibleRemoteRect = clamped
+        lastReportedContentFrame = contentFrame
+
         DispatchQueue.main.async { [weak self] in
-            self?.onVisibleRemoteRectChanged?(clamped)
-            self?.onRemoteContentFrameChanged?(contentFrame)
+            guard let self else { return }
+            if visibleChanged {
+                self.onVisibleRemoteRectChanged?(clamped)
+            }
+            if frameChanged {
+                self.onRemoteContentFrameChanged?(contentFrame)
+            }
         }
     }
 
@@ -696,15 +795,30 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
 
     // MARK: - Keyboard Inset Handling
 
+    private func updateKeyboardOverlap(_ overlap: CGFloat) {
+        let clamped = max(0, overlap)
+        guard abs(keyboardBottomInset - clamped) > 0.5 else { return }
+        keyboardBottomInset = clamped
+        centerContent()
+        DispatchQueue.main.async { [weak self] in
+            self?.onKeyboardOverlapChanged?(clamped)
+        }
+    }
+
     @objc private func handleKeyboardFrameChange(_ note: Notification) {
+        // Ignore keyboard notifications belonging to presented modal sheets (e.g. DraftComposerSheet)
+        // when our canvas keyboard responder is not active.
+        guard keyboardInputView.isFirstResponder || desiredKeyboardVisible || keyboardBottomInset > 0 else {
+            return
+        }
         guard let userInfo = note.userInfo,
               let endFrame = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let localEnd = convert(endFrame, from: nil)
-        let overlap = max(0, bounds.maxY - localEnd.minY)
-        keyboardBottomInset = overlap
-        centerContent()
-        // Keep the last tapped remote text field visible above the keyboard on iPhone
-        if overlap > 80, let pt = lastTappedRemotePoint, remoteSize.width > 0 {
+        let overlap = keyboardInputView.isFirstResponder ? max(0, bounds.maxY - localEnd.minY) : 0
+        updateKeyboardOverlap(overlap)
+
+        // Keep the last tapped remote text field visible above the keyboard
+        if overlap > 80, keyboardInputView.isFirstResponder, let pt = lastTappedRemotePoint, remoteSize.width > 0 {
             let visibleH = max(120, bounds.height - overlap)
             let zoom = scrollView.zoomScale
             let targetY = max(0, pt.y * zoom - visibleH * 0.45)
@@ -716,9 +830,14 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     }
 
     @objc private func handleKeyboardWillHide(_ note: Notification) {
-        keyboardBottomInset = 0
-        centerContent()
-        onKeyboardVisibilityChanged?(false)
+        guard keyboardInputView.isFirstResponder || desiredKeyboardVisible || keyboardBottomInset > 0 else {
+            return
+        }
+        updateKeyboardOverlap(0)
+        if !keyboardInputView.isFirstResponder {
+            desiredKeyboardVisible = false
+            onKeyboardVisibilityChanged?(false)
+        }
     }
 }
 
@@ -730,22 +849,28 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
     var onPasteClipboard: ((String) -> Void)?
     var onOpenDraftComposer: (() -> Void)?
     var onDismissRequested: (() -> Void)?
+    var onDidResignFirstResponder: (() -> Void)?
 
     private var activeModifiers: Set<UInt32> = []
     private lazy var accessoryBar = RFBKeyboardAccessoryView()
 
-    // UITextInputTraits: keep raw input clean for macOS apps & terminals
+    // UITextInputTraits: keep raw input clean for macOS apps, passwords & terminals
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
     var spellCheckingType: UITextSpellCheckingType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
     var keyboardAppearance: UIKeyboardAppearance = .dark
     var returnKeyType: UIReturnKeyType = .default
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // Avoid stacking a duplicate iPadOS shortcut bar above our custom macOS modifier accessory bar.
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
+
         accessoryBar.onKeyTap = { [weak self] keysym in
             guard let self else { return }
             let mods = self.consumeModifiers()
@@ -777,7 +902,17 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { window != nil }
+
+    override func resignFirstResponder() -> Bool {
+        let didResign = super.resignFirstResponder()
+        if didResign {
+            activeModifiers.removeAll()
+            accessoryBar.updateActiveModifiers(activeModifiers)
+            onDidResignFirstResponder?()
+        }
+        return didResign
+    }
 
     override var inputAccessoryView: UIView? { accessoryBar }
 
@@ -853,7 +988,7 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
 
 // MARK: - Compact macOS Accessory Bar above iOS/iPadOS Keyboard
 
-final class RFBKeyboardAccessoryView: UIView {
+final class RFBKeyboardAccessoryView: UIInputView {
     var onKeyTap: ((UInt32) -> Void)?
     var onModifierToggle: ((UInt32) -> Void)?
     var onPaste: (() -> Void)?
@@ -862,8 +997,12 @@ final class RFBKeyboardAccessoryView: UIView {
 
     private var modifierButtons: [UInt32: UIButton] = [:]
 
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: 46)
+    }
+
     init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46))
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
         autoresizingMask = [.flexibleWidth]
         backgroundColor = UIColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 0.98)
 
@@ -916,7 +1055,6 @@ final class RFBKeyboardAccessoryView: UIView {
 
             dismissBtn.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
             dismissBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dismissBtn.heightAnchor.constraint(equalToConstant: 34),
 
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
             scroll.trailingAnchor.constraint(equalTo: dismissBtn.leadingAnchor, constant: -8),
@@ -925,8 +1063,9 @@ final class RFBKeyboardAccessoryView: UIView {
 
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            stack.centerYAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerYAnchor),
-            stack.heightAnchor.constraint(equalToConstant: 34)
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
         ])
     }
 

@@ -232,6 +232,18 @@ final class CompanionHTTPServer {
             return
         }
 
+        if method == "GET" && path == "/v1/input-focus" {
+            let point: CGPoint?
+            if let xs = queryParams["x"], let ys = queryParams["y"],
+               let x = Double(xs), let y = Double(ys) {
+                point = CGPoint(x: x, y: y)
+            } else {
+                point = nil
+            }
+            sendCodable(bridge.inspectInputFocus(at: point), fd: fd)
+            return
+        }
+
         if method == "GET" && path.hasPrefix("/v1/icons/") {
             let rawBundle = String(path.dropFirst("/v1/icons/".count))
             let bundleID = rawBundle.removingPercentEncoding ?? rawBundle

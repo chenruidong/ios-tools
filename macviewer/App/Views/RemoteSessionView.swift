@@ -34,12 +34,17 @@ struct RemoteSessionView: View {
     @State private var isTerminalModePresented = false
     @State private var dismissedLockOverlay = false
     @State private var manualUnlockPassword = ""
+    @State private var softwareKeyboardOverlap: CGFloat = 0
     @FocusState private var isUnlockFieldFocused: Bool
 
     private var isCompactPhone: Bool { sizeClass == .compact }
 
+    private var isSoftwareKeyboardCoveringBottom: Bool {
+        controller.isKeyboardVisible && softwareKeyboardOverlap > 80
+    }
+
     private var currentBottomChromeInset: CGFloat {
-        if controller.isKeyboardVisible { return 0 }
+        if isSoftwareKeyboardCoveringBottom { return 0 }
         if isCompactPhone { return 132 }
         if isHUDCollapsed { return 0 }
         return isPadControlRailVisible ? 106 : 62
@@ -124,6 +129,7 @@ struct RemoteSessionView: View {
                 modalSheetView(for: sheet, canToggleDockMode: canDockSide)
             }
         }
+        .ignoresSafeArea(.keyboard)
         .transaction { $0.animation = nil }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -269,16 +275,29 @@ struct RemoteSessionView: View {
                     controller.currentZoomPercent = pct
                 },
                 onVisibleRemoteRectChanged: { rect in
-                    controller.lastVisibleRemoteRect = rect
+                    let cur = controller.lastVisibleRemoteRect
+                    if abs(cur.origin.x - rect.origin.x) > 1 || abs(cur.origin.y - rect.origin.y) > 1
+                        || abs(cur.width - rect.width) > 1 || abs(cur.height - rect.height) > 1 {
+                        controller.lastVisibleRemoteRect = rect
+                    }
                 },
                 onRemoteContentFrameChanged: { frame in
-                    controller.remoteContentFrame = frame
+                    let cur = controller.remoteContentFrame
+                    if abs(cur.origin.x - frame.origin.x) > 0.5 || abs(cur.origin.y - frame.origin.y) > 0.5
+                        || abs(cur.width - frame.width) > 0.5 || abs(cur.height - frame.height) > 0.5 {
+                        controller.remoteContentFrame = frame
+                    }
+                },
+                onKeyboardOverlapChanged: { overlap in
+                    if abs(softwareKeyboardOverlap - overlap) > 0.5 {
+                        softwareKeyboardOverlap = overlap
+                    }
                 }
             )
             .ignoresSafeArea()
 
             // On-demand floating touch-sized control pills directly over the front Mac window
-            if controller.isFloatingControlsVisible && !controller.isKeyboardVisible && !controller.isRemoteScreenLocked {
+            if controller.isFloatingControlsVisible && !isSoftwareKeyboardCoveringBottom && !controller.isRemoteScreenLocked {
                 FloatingControlsOverlayView(
                     controller: controller,
                     topInset: controller.isTapToReadArmed ? 58 : 20,
@@ -468,8 +487,8 @@ struct RemoteSessionView: View {
 
             Spacer()
 
-            // Thumb-zone Hybrid Window Controls Rail + Focus Dock (hidden while raw iOS keyboard is open)
-            if !controller.isKeyboardVisible {
+            // Thumb-zone Hybrid Window Controls Rail + Focus Dock (hidden only when software keyboard covers bottom)
+            if !isSoftwareKeyboardCoveringBottom {
                 VStack(spacing: 6) {
                     activeWindowControlRail
                     phoneFocusDock
@@ -678,6 +697,14 @@ struct RemoteSessionView: View {
                 } label: {
                     Label("All Window Controls…", systemImage: "slider.horizontal.3")
                 }
+                Button {
+                    controller.isAutoKeyboardOnTextFieldEnabled.toggle()
+                } label: {
+                    Label(
+                        "Auto-Keyboard on Text Fields",
+                        systemImage: controller.isAutoKeyboardOnTextFieldEnabled ? "checkmark" : "keyboard"
+                    )
+                }
                 Divider()
                 if controller.hasSavedSessionPassword {
                     Button {
@@ -803,7 +830,7 @@ struct RemoteSessionView: View {
 
             Spacer()
 
-            if !controller.isKeyboardVisible {
+            if !isSoftwareKeyboardCoveringBottom {
                 if isHUDCollapsed {
                     HStack {
                         Spacer()
@@ -1219,6 +1246,14 @@ struct RemoteSessionView: View {
                     Label(
                         isPadControlRailVisible ? "Hide Window Control Rail" : "Show Window Control Rail",
                         systemImage: isPadControlRailVisible ? "rectangle.bottomhalf.inset.filled" : "rectangle.split.1x2"
+                    )
+                }
+                Button {
+                    controller.isAutoKeyboardOnTextFieldEnabled.toggle()
+                } label: {
+                    Label(
+                        "Auto-Keyboard on Text Fields",
+                        systemImage: controller.isAutoKeyboardOnTextFieldEnabled ? "checkmark" : "keyboard"
                     )
                 }
                 if controller.hasSavedSessionPassword {

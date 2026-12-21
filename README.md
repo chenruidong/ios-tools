@@ -9,7 +9,7 @@ A collection of small, single-purpose iOS apps I build for personal use. Each to
 | [`dashboard/`](dashboard/) | **Dashboard** | Lightweight `apps-dashboard` iPhone & iPad viewer with user-pasted Mac URLs (no hardcoded tailnet addresses), automatic default-first `/healthz` failover, manual Mac switching, pull-to-refresh, and `SFSafariViewController` / external Safari handling for app card links. |
 | [`jiaobei/`](jiaobei/) | **Jiaobei** | Pure-Swift iPhone & iPad Jiaobei (擲筊) moon-block divination app with automatic CoreMotion shake-to-toss, manual toss button, bundled bamboo shake and wood landing audio, and zero third-party dependencies. |
 | [`macviewer/`](macviewer/) | **MacViewer** | Pure-Swift iPhone & iPad remote Mac client over Tailscale using built-in macOS Screen Sharing (RFB 3.889 / Apple Diffie-Hellman) with zero third-party dependencies. |
-| [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving iPhone & iPad scratchpad with one-tap **Paste** (no long-press or paste permission prompt), **Copy All**, **Clear** with Undo, an adaptive multi-note switcher (macOS-style floating stack on iPhone, bottom-bar button + right-side panel on iPad), and iPhone **Action Button** support (`New Note`). |
+| [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving iPhone, iPad & macOS scratchpad with local-first CloudKit iCloud sync, one-tap **Paste**, **Copy All**, **Clear** with Undo, an adaptive multi-note switcher (floating stack on iPhone, right-side panel on iPad, collapsible sidebar on macOS), and iPhone **Action Button** support (`New Note`). |
 
 ## Quick Start
 
@@ -41,6 +41,10 @@ Optionally copy `.env.local.example` to `.env.local` if you want to pin a specif
   scripts/deploy.sh notepad
   scripts/deploy.sh notepad --no-build
   DEVICE=<coredevice-uuid> scripts/deploy.sh notepad
+  ```
+- **CLI deploy (macOS app to `/Applications`)**:
+  ```bash
+  scripts/deploy-mac.sh notepad
   ```
 - **CLI TestFlight upload** (using an App Store Connect API key in `~/.appstoreconnect/config.env`):
   ```bash

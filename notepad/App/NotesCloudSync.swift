@@ -1,7 +1,17 @@
 import CloudKit
 import Foundation
 import OSLog
+#if canImport(UIKit)
 import UIKit
+#endif
+
+enum NotesSyncStatus: Equatable, Sendable {
+    case idle
+    case syncing
+    case synced(Date)
+    case unavailable(String)
+    case error(String)
+}
 
 /// Protocol decoupling `ScratchpadStore` from live CloudKit so merge, debounce,
 /// and deletion logic can be thoroughly unit-tested without network dependencies.
@@ -13,6 +23,13 @@ protocol NotesSyncCoordinating: AnyObject {
     func noteDidDelete(id: UUID)
     func fetchChangesIfNeeded(reason: String)
     func flushForBackground()
+    func flushForTermination() async
+}
+
+extension NotesSyncCoordinating {
+    func flushForTermination() async {
+        flushForBackground()
+    }
 }
 
 // MARK: - Pure, Deterministic Merge & Conflict Resolution
@@ -312,19 +329,10 @@ final class CloudKitNotesSyncCoordinator: NotesSyncCoordinating {
 
     func flushForBackground() {
         // Flush any pending typing debounce tasks immediately into CKSyncEngine.
-        let flushedIDs = Array(pendingImmediateFlushIDs)
-        for id in flushedIDs {
-            typingDebounceTasks[id]?.cancel()
-            typingDebounceTasks[id] = nil
-        }
-        pendingImmediateFlushIDs.removeAll()
-
+        let flushedSnapshots = drainPendingDebounceSnapshots()
         guard let worker else { return }
-        let flushedSnapshots: [(UUID, Bool)] = flushedIDs.compactMap { id in
-            guard let note = store?.noteSnapshot(id: id) else { return nil }
-            return (id, note.isBlank)
-        }
 
+        #if os(iOS)
         // Request brief background execution time so CloudKit finishes pushing the latest edit
         // even right after the user swipes home or locks the device.
         var bgTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -346,6 +354,42 @@ final class CloudKitNotesSyncCoordinator: NotesSyncCoordinating {
                     bgTaskID = .invalid
                 }
             }
+        }
+        #else
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.suddenTerminationDisabled, .automaticTerminationDisabled],
+            reason: "NotepadCloudSyncFlush"
+        )
+        Task.detached(priority: .utility) {
+            for (id, isBlank) in flushedSnapshots {
+                await worker.enqueueSave(noteID: id, isBlank: isBlank, sendImmediately: false)
+            }
+            await worker.sendPendingChanges(reason: "background-flush")
+            ProcessInfo.processInfo.endActivity(activity)
+        }
+        #endif
+    }
+
+    func flushForTermination() async {
+        let flushedSnapshots = drainPendingDebounceSnapshots()
+        guard let worker else { return }
+        for (id, isBlank) in flushedSnapshots {
+            await worker.enqueueSave(noteID: id, isBlank: isBlank, sendImmediately: false)
+        }
+        await worker.sendPendingChanges(reason: "termination-flush")
+    }
+
+    private func drainPendingDebounceSnapshots() -> [(UUID, Bool)] {
+        let flushedIDs = Array(pendingImmediateFlushIDs)
+        for id in flushedIDs {
+            typingDebounceTasks[id]?.cancel()
+            typingDebounceTasks[id] = nil
+        }
+        pendingImmediateFlushIDs.removeAll()
+
+        return flushedIDs.compactMap { id in
+            guard let note = store?.noteSnapshot(id: id) else { return nil }
+            return (id, note.isBlank)
         }
     }
 }
@@ -419,6 +463,32 @@ private actor CloudKitSyncWorker {
         let initMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
         Self.logger.notice("CKSyncEngine initialized off-main in \(initMs, format: .fixed(precision: 2)) ms (container: \(container.containerIdentifier ?? "default", privacy: .public))")
 
+        var accountAvailable = true
+        if let accountStatus = try? await container.accountStatus() {
+            switch accountStatus {
+            case .available:
+                accountAvailable = true
+            case .noAccount:
+                accountAvailable = false
+                Self.logger.warning("iCloud account not signed in")
+                await reportStatus(.unavailable("Sign in to iCloud in System Settings"))
+            case .restricted:
+                accountAvailable = false
+                Self.logger.warning("iCloud account restricted")
+                await reportStatus(.unavailable("iCloud is restricted on this device"))
+            case .temporarilyUnavailable:
+                accountAvailable = false
+                Self.logger.warning("iCloud temporarily unavailable")
+                await reportStatus(.unavailable("iCloud temporarily unavailable"))
+            case .couldNotDetermine:
+                accountAvailable = false
+                Self.logger.warning("Could not determine iCloud account status")
+                await reportStatus(.unavailable("iCloud status unavailable"))
+            @unknown default:
+                accountAvailable = true
+            }
+        }
+
         // Ensure custom NotesZone exists.
         if !stateFile.zoneCreated || savedSerialization == nil {
             let zone = CKRecordZone(zoneID: CloudKitNotesSyncCoordinator.zoneID)
@@ -454,9 +524,11 @@ private actor CloudKitSyncWorker {
         }
 
         // Fetch remote notes immediately so both devices converge right away, then push any local changes.
-        await fetchChanges(reason: "launch")
-        if !syncEngine.state.pendingDatabaseChanges.isEmpty || !syncEngine.state.pendingRecordZoneChanges.isEmpty {
-            await sendPendingChanges(reason: "launch-migration")
+        if accountAvailable {
+            await fetchChanges(reason: "launch")
+            if !syncEngine.state.pendingDatabaseChanges.isEmpty || !syncEngine.state.pendingRecordZoneChanges.isEmpty {
+                await sendPendingChanges(reason: "launch-migration")
+            }
         }
     }
 
@@ -504,17 +576,20 @@ private actor CloudKitSyncWorker {
     func fetchChanges(reason: String) async {
         guard let engine else { return }
         let now = Date()
-        if reason != "launch" && now.timeIntervalSince(lastFetchAt) < 1.5 {
+        if reason != "launch" && reason != "manual" && now.timeIntervalSince(lastFetchAt) < 1.5 {
             return
         }
         lastFetchAt = now
+        await reportStatus(.syncing)
         let t0 = DispatchTime.now().uptimeNanoseconds
         do {
             try await engine.fetchChanges()
             let dt = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
             Self.logger.info("fetchChanges(\(reason, privacy: .public)) completed in \(dt, format: .fixed(precision: 1)) ms")
+            await reportStatus(.synced(Date()))
         } catch {
             Self.logger.warning("fetchChanges(\(reason, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
+            await reportStatus(.error(error.localizedDescription))
         }
     }
 
@@ -523,13 +598,22 @@ private actor CloudKitSyncWorker {
         guard !engine.state.pendingDatabaseChanges.isEmpty || !engine.state.pendingRecordZoneChanges.isEmpty else {
             return
         }
+        await reportStatus(.syncing)
         let t0 = DispatchTime.now().uptimeNanoseconds
         do {
             try await engine.sendChanges()
             let dt = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
             Self.logger.info("sendChanges(\(reason, privacy: .public)) completed in \(dt, format: .fixed(precision: 1)) ms")
+            await reportStatus(.synced(Date()))
         } catch {
             Self.logger.warning("sendChanges(\(reason, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
+            await reportStatus(.error(error.localizedDescription))
+        }
+    }
+
+    private func reportStatus(_ status: NotesSyncStatus) async {
+        await MainActor.run { [weak store] in
+            store?.updateSyncStatus(status)
         }
     }
 
@@ -630,6 +714,7 @@ private actor CloudKitSyncWorker {
             Self.logger.notice("iCloud account signed out; preserving local notes")
             stateFile = NotesSyncStateFile()
             saveStateFile()
+            await reportStatus(.unavailable("Sign in to iCloud in System Settings"))
 
         case .switchAccounts:
             // Preserve local notes, clear old account's system fields, and re-unify with new account.
@@ -700,6 +785,7 @@ private actor CloudKitSyncWorker {
                 deleted: deletesSnapshot,
                 pendingDeletes: pendingDeletesSnapshot
             )
+            store?.updateSyncStatus(.synced(Date()))
         }
     }
 

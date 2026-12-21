@@ -150,6 +150,7 @@ final class ScratchpadStore: ObservableObject {
 
     @Published private(set) var undoSnapshot: String?
     @Published private(set) var actionRequestToken = UUID()
+    @Published private(set) var syncStatus: NotesSyncStatus = .idle
     private(set) var hasPendingActionFocus = false
 
     var canUndo: Bool {
@@ -246,6 +247,22 @@ final class ScratchpadStore: ObservableObject {
     func handleSceneEnteringBackground() {
         saveNow()
         syncCoordinator?.flushForBackground()
+    }
+
+    func syncNow() {
+        saveAsync()
+        syncCoordinator?.fetchChangesIfNeeded(reason: "manual")
+    }
+
+    func flushForTermination() async {
+        saveNow()
+        await syncCoordinator?.flushForTermination()
+    }
+
+    func updateSyncStatus(_ status: NotesSyncStatus) {
+        if syncStatus != status {
+            syncStatus = status
+        }
     }
 
     @discardableResult

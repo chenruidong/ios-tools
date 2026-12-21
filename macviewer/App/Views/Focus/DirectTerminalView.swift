@@ -5,6 +5,7 @@ import UIKit
 /// Skips Screen Sharing / RFB entirely (~50 ms connect, works even when Mac screen is locked),
 /// auto-resizes PTY columns to fit your iPhone width, and offers one-tap switch to full Desktop view.
 struct DirectTerminalView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var controller: DirectTerminalController
     let onOpenDesktop: () -> Void
     let onClose: () -> Void
@@ -15,7 +16,12 @@ struct DirectTerminalView: View {
     @State private var isRawKeyMode: Bool = false
     @State private var viewportSize: CGSize = .zero
     @State private var hasStarted = false
+    @State private var hasAdjustedInitialFont = false
     @FocusState private var isCommandFocused: Bool
+
+    private var horizontalPadding: CGFloat {
+        sizeClass == .regular ? 18 : 12
+    }
 
     init(
         host: MacHost,
@@ -52,6 +58,12 @@ struct DirectTerminalView: View {
             }
         }
         .onAppear {
+            if !hasAdjustedInitialFont {
+                hasAdjustedInitialFont = true
+                if sizeClass == .regular {
+                    fontSize = 14.5
+                }
+            }
             if !isRawKeyMode {
                 isCommandFocused = true
             }
@@ -132,7 +144,7 @@ struct DirectTerminalView: View {
                     softWrap.toggle()
                     syncPTYSize()
                 } label: {
-                    Label(softWrap ? "Switch to Wide Scroll" : "Switch to Phone Width", systemImage: softWrap ? "arrow.left.and.right" : "text.word.spacing")
+                    Label(softWrap ? "Switch to Wide Scroll" : "Switch to Fit Width", systemImage: softWrap ? "arrow.left.and.right" : "text.word.spacing")
                 }
                 Divider()
                 Button {
@@ -175,7 +187,7 @@ struct DirectTerminalView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Close terminal")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, horizontalPadding)
         .padding(.vertical, 8)
         .background(Color(red: 0.067, green: 0.078, blue: 0.102))
     }
@@ -278,7 +290,7 @@ struct DirectTerminalView: View {
                 .frame(height: 18)
                 .id("pty-bottom-anchor")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, horizontalPadding)
         .padding(.top, 10)
     }
 
@@ -485,12 +497,12 @@ struct DirectTerminalView: View {
     }
 
     private func computeGridDimensions(for size: CGSize) -> (cols: Int, rows: Int) {
-        let usableWidth = max(200, size.width - 24)
+        let usableWidth = max(200, size.width - horizontalPadding * 2)
         let usableHeight = max(180, size.height - 20)
         let charWidth = fontSize * 0.61
         let lineHeight = fontSize * 1.25 + 3.0
-        let computedCols = softWrap ? max(28, min(140, Int(floor(usableWidth / charWidth)))) : 100
-        let computedRows = max(12, min(80, Int(floor(usableHeight / lineHeight))))
+        let computedCols = softWrap ? max(28, min(220, Int(floor(usableWidth / charWidth)))) : 120
+        let computedRows = max(12, min(90, Int(floor(usableHeight / lineHeight))))
         return (computedCols, computedRows)
     }
 

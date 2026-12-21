@@ -83,4 +83,33 @@ final class WindowControlTests: XCTestCase {
         XCTAssertFalse(decoded.supportsWindowControls)
         XCTAssertTrue(decoded.supportsPTY)
     }
+
+    func testIPadCapacityLimitsSupportLargerRailAndOverlayPills() {
+        var controls: [WindowControlInfo] = [
+            WindowControlInfo(id: "chrome:close", title: "Close", role: "AXCloseButton", category: .windowChrome, bounds: CGRect(x: 20, y: 20, width: 14, height: 14), isDestructive: true),
+            WindowControlInfo(id: "chrome:minimize", title: "Min", role: "AXMinimizeButton", category: .windowChrome, bounds: CGRect(x: 40, y: 20, width: 14, height: 14)),
+            WindowControlInfo(id: "chrome:zoom", title: "Fit", role: "AXZoomButton", category: .windowChrome, bounds: CGRect(x: 60, y: 20, width: 14, height: 14))
+        ]
+        for i in 1...10 {
+            controls.append(
+                WindowControlInfo(
+                    id: "ax:toolbar.\(i)",
+                    title: "Action \(i)",
+                    role: "AXButton",
+                    category: .toolbar,
+                    bounds: CGRect(x: CGFloat(100 + i * 70), y: 40, width: 56, height: 24)
+                )
+            )
+        }
+
+        let phoneRail = WindowControlRanker.railControls(from: controls, maxDynamic: 5)
+        let padRail = WindowControlRanker.railControls(from: controls, maxDynamic: 8)
+        XCTAssertEqual(phoneRail.count, 3 + 5)
+        XCTAssertEqual(padRail.count, 3 + 8)
+
+        let phoneOverlay = WindowControlRanker.overlayControls(from: controls, maxCount: 7)
+        let padOverlay = WindowControlRanker.overlayControls(from: controls, maxCount: 10)
+        XCTAssertEqual(phoneOverlay.count, 7)
+        XCTAssertEqual(padOverlay.count, 10)
+    }
 }

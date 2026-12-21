@@ -421,11 +421,19 @@ final class RemoteSessionController: ObservableObject {
     }
 
     var railWindowControls: [WindowControlInfo] {
-        WindowControlRanker.railControls(from: effectiveWindowControls, maxDynamic: 5)
+        railWindowControls(maxDynamic: 5)
+    }
+
+    func railWindowControls(maxDynamic: Int) -> [WindowControlInfo] {
+        WindowControlRanker.railControls(from: effectiveWindowControls, maxDynamic: maxDynamic)
     }
 
     var overlayWindowControls: [WindowControlInfo] {
-        WindowControlRanker.overlayControls(from: effectiveWindowControls, maxCount: 7)
+        overlayWindowControls(maxCount: 7)
+    }
+
+    func overlayWindowControls(maxCount: Int) -> [WindowControlInfo] {
+        WindowControlRanker.overlayControls(from: effectiveWindowControls, maxCount: maxCount)
     }
 
     var hasBlockingDialogInFront: Bool {

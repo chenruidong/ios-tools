@@ -1,11 +1,28 @@
 import SwiftUI
 
-/// Enlarged, thumb-friendly floating iOS pills projected directly over the frontmost Mac window's
+/// Enlarged, touch-friendly floating pills projected directly over the frontmost Mac window's
 /// semantic Accessibility controls (Close / Min / Fit, active dialog buttons, primary actions).
-/// Uses collision de-overlapping so pills never stack unreadably on a 6-inch iPhone screen.
+/// Uses collision de-overlapping so pills never stack unreadably on iPhone or iPad screens.
 struct FloatingControlsOverlayView: View {
     @ObservedObject var controller: RemoteSessionController
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+    let maxControls: Int
     let onOpenControlsSheet: () -> Void
+
+    init(
+        controller: RemoteSessionController,
+        topInset: CGFloat = 20,
+        bottomInset: CGFloat = 144,
+        maxControls: Int = 7,
+        onOpenControlsSheet: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        self.maxControls = maxControls
+        self.onOpenControlsSheet = onOpenControlsSheet
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -30,7 +47,7 @@ struct FloatingControlsOverlayView: View {
             return []
         }
 
-        let controls = controller.overlayWindowControls
+        let controls = controller.overlayWindowControls(maxCount: maxControls)
         var anchored: [(WindowControlInfo, CGPoint)] = []
         for control in controls {
             guard control.bounds.width > 1, control.bounds.height > 1,
@@ -42,12 +59,14 @@ struct FloatingControlsOverlayView: View {
             anchored.append((control, CGPoint(x: viewX, y: viewY)))
         }
 
-        // Keep pills cleanly below the status bar area and above the bottom thumb rail + dock
+        // Keep pills cleanly within the unobscured canvas area above bottom controls and below any top banner
+        let clampedTop = max(12, topInset)
+        let clampedBottom = max(12, bottomInset)
         let safeRect = CGRect(
-            x: 8,
-            y: 20,
-            width: max(80, containerSize.width - 16),
-            height: max(120, containerSize.height - 164)
+            x: 12,
+            y: clampedTop,
+            width: max(80, containerSize.width - 24),
+            height: max(120, containerSize.height - clampedTop - clampedBottom)
         )
         return WindowControlRanker.layoutOverlayPills(items: anchored, safeRect: safeRect)
     }

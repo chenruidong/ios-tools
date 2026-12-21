@@ -81,7 +81,11 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         uiView.onRemoteContentFrameChanged = onRemoteContentFrameChanged
         uiView.preferredScaleMode = displayScaleMode
         uiView.isTapToReadArmed = isTapToReadArmed
+        let chromeInsetChanged = abs(uiView.bottomChromeInset - bottomChromeInset) > 0.5
         uiView.bottomChromeInset = bottomChromeInset
+        if chromeInsetChanged {
+            uiView.refreshChromeInsets()
+        }
 
         uiView.updateFrame(image: image, size: frameSize, version: frameVersion)
         uiView.setInteractionMode(interactionMode)
@@ -350,6 +354,11 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
                 keyboardInputView.resignFirstResponder()
             }
         }
+    }
+
+    func refreshChromeInsets() {
+        centerContent()
+        reportVisibleRemoteRect()
     }
 
     func applyScaleMode(_ mode: DisplayScaleMode, animated: Bool, recenter: Bool) {

@@ -1,9 +1,12 @@
 import SwiftUI
 
-/// Zero-latency native iPhone composer: supports dictation, Chinese IME, swipe editing, and quick replies,
+/// Zero-latency native composer: supports dictation, Chinese IME, swipe editing, and quick replies,
 /// then sends cleanly to the focused Mac window (with 1-tap escape to direct raw RFB keyboard).
 struct DraftComposerSheet: View {
     @ObservedObject var controller: RemoteSessionController
+    let isSidePanel: Bool
+    let canToggleDockMode: Bool
+    let onToggleDockMode: (() -> Void)?
     let onSwitchToDirectKeyboard: () -> Void
     let onDismiss: () -> Void
 
@@ -11,6 +14,22 @@ struct DraftComposerSheet: View {
     @FocusState private var isEditorFocused: Bool
 
     private let quickReplies = ["Yes", "Continue", "Looks good", "Run tests"]
+
+    init(
+        controller: RemoteSessionController,
+        isSidePanel: Bool = false,
+        canToggleDockMode: Bool = false,
+        onToggleDockMode: (() -> Void)? = nil,
+        onSwitchToDirectKeyboard: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.isSidePanel = isSidePanel
+        self.canToggleDockMode = canToggleDockMode
+        self.onToggleDockMode = onToggleDockMode
+        self.onSwitchToDirectKeyboard = onSwitchToDirectKeyboard
+        self.onDismiss = onDismiss
+    }
 
     var body: some View {
         NavigationStack {
@@ -48,7 +67,9 @@ struct DraftComposerSheet: View {
                         ForEach(quickReplies, id: \.self) { phrase in
                             Button(phrase) {
                                 controller.sendDraftText(phrase, pressReturn: true)
-                                onDismiss()
+                                if !isSidePanel {
+                                    onDismiss()
+                                }
                             }
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
@@ -96,7 +117,9 @@ struct DraftComposerSheet: View {
                         let text = draftText
                         draftText = ""
                         controller.sendDraftText(text, pressReturn: false)
-                        onDismiss()
+                        if !isSidePanel {
+                            onDismiss()
+                        }
                     } label: {
                         Text("Insert")
                             .font(.subheadline.weight(.semibold))
@@ -110,7 +133,9 @@ struct DraftComposerSheet: View {
                         let text = draftText
                         draftText = ""
                         controller.sendDraftText(text, pressReturn: true)
-                        onDismiss()
+                        if !isSidePanel {
+                            onDismiss()
+                        }
                     } label: {
                         Label("Send ↵", systemImage: "paperplane.fill")
                             .font(.subheadline.weight(.semibold))
@@ -127,15 +152,29 @@ struct DraftComposerSheet: View {
             .navigationTitle("Type to Mac")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onDismiss() }
+                if !isSidePanel {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { onDismiss() }
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if canToggleDockMode, let onToggleDockMode {
+                        Button {
+                            onToggleDockMode()
+                        } label: {
+                            Image(systemName: isSidePanel ? "arrow.up.left.and.arrow.down.right" : "sidebar.right")
+                        }
+                        .accessibilityLabel(isSidePanel ? "Expand to sheet" : "Dock to side panel")
+                    }
+                    if isSidePanel {
+                        Button("Done") { onDismiss() }
+                            .fontWeight(.semibold)
+                    }
                 }
             }
             .onAppear {
                 isEditorFocused = true
             }
         }
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
     }
 }

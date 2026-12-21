@@ -1,14 +1,33 @@
 import SwiftUI
 
-/// Native searchable iOS controls sheet ("Shortcat for iPhone") listing all semantic macOS
+/// Native searchable controls inspector ("Shortcat for iPhone & iPad") listing all semantic macOS
 /// Accessibility controls extracted from the frontmost window: window actions, blocking dialogs,
 /// toggles/switches, and toolbar/page buttons.
 struct WindowControlsSheet: View {
     @ObservedObject var controller: RemoteSessionController
+    let isSidePanel: Bool
+    let canToggleDockMode: Bool
+    let onToggleDockMode: (() -> Void)?
     let onToggleFloatingPills: () -> Void
     let onDismiss: () -> Void
 
     @State private var searchText = ""
+
+    init(
+        controller: RemoteSessionController,
+        isSidePanel: Bool = false,
+        canToggleDockMode: Bool = false,
+        onToggleDockMode: (() -> Void)? = nil,
+        onToggleFloatingPills: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.isSidePanel = isSidePanel
+        self.canToggleDockMode = canToggleDockMode
+        self.onToggleDockMode = onToggleDockMode
+        self.onToggleFloatingPills = onToggleFloatingPills
+        self.onDismiss = onDismiss
+    }
 
     private var allControls: [WindowControlInfo] {
         controller.effectiveWindowControls
@@ -43,7 +62,9 @@ struct WindowControlsSheet: View {
                 Section {
                     Button {
                         onToggleFloatingPills()
-                        onDismiss()
+                        if !isSidePanel {
+                            onDismiss()
+                        }
                     } label: {
                         HStack {
                             Label(
@@ -70,7 +91,9 @@ struct WindowControlsSheet: View {
                             ForEach(chromeControls) { control in
                                 Button {
                                     controller.performControlAction(control)
-                                    onDismiss()
+                                    if !isSidePanel {
+                                        onDismiss()
+                                    }
                                 } label: {
                                     HStack(spacing: 5) {
                                         Image(systemName: chromeIcon(for: control))
@@ -93,7 +116,7 @@ struct WindowControlsSheet: View {
                 if !dialogControls.isEmpty {
                     Section("Blocking Dialog") {
                         ForEach(dialogControls) { control in
-                            controlRow(control, dismissOnTap: true)
+                            controlRow(control, dismissOnTap: !isSidePanel)
                         }
                     }
                 }
@@ -109,7 +132,7 @@ struct WindowControlsSheet: View {
                 if !actionControls.isEmpty {
                     Section("Toolbar & Controls") {
                         ForEach(actionControls) { control in
-                            controlRow(control, dismissOnTap: true)
+                            controlRow(control, dismissOnTap: !isSidePanel)
                         }
                     }
                 }
@@ -130,14 +153,20 @@ struct WindowControlsSheet: View {
                         }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if canToggleDockMode, let onToggleDockMode {
+                        Button {
+                            onToggleDockMode()
+                        } label: {
+                            Image(systemName: isSidePanel ? "arrow.up.left.and.arrow.down.right" : "sidebar.right")
+                        }
+                        .accessibilityLabel(isSidePanel ? "Expand to wide sheet" : "Dock to side panel")
+                    }
                     Button("Done") { onDismiss() }
                         .fontWeight(.semibold)
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
         .transaction { $0.animation = nil }
         .task {
             await controller.refreshActiveWindowControls()

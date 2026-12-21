@@ -6,17 +6,50 @@ enum WindowOpenAction {
     case openTerminal
 }
 
-/// Native iOS-style Mission Control & App Switcher sheet.
+/// Native Mission Control & App Switcher (modal sheet on iPhone/portrait, live side panel on iPad landscape).
 /// Shows real running Mac windows (with app icons & titles) when MacViewerCompanion is connected,
 /// plus instant macOS RFB shortcuts that work on every Mac.
 struct AppSwitcherSheet: View {
     @ObservedObject var controller: RemoteSessionController
+    let isSidePanel: Bool
+    let isWideModal: Bool
+    let canToggleDockMode: Bool
+    let onToggleDockMode: (() -> Void)?
     let onSelectWindow: (RemoteWindowInfo, WindowOpenAction) -> Void
     let onCloseWindow: (RemoteWindowInfo) -> Void
     let onDismiss: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var searchText = ""
     @State private var manualCompanionHost = ""
+
+    init(
+        controller: RemoteSessionController,
+        isSidePanel: Bool = false,
+        isWideModal: Bool = false,
+        canToggleDockMode: Bool = false,
+        onToggleDockMode: (() -> Void)? = nil,
+        onSelectWindow: @escaping (RemoteWindowInfo, WindowOpenAction) -> Void,
+        onCloseWindow: @escaping (RemoteWindowInfo) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.isSidePanel = isSidePanel
+        self.isWideModal = isWideModal
+        self.canToggleDockMode = canToggleDockMode
+        self.onToggleDockMode = onToggleDockMode
+        self.onSelectWindow = onSelectWindow
+        self.onCloseWindow = onCloseWindow
+        self.onDismiss = onDismiss
+    }
+
+    private var usesWideGrid: Bool {
+        !isSidePanel && (isWideModal || sizeClass == .regular)
+    }
+
+    private var gridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: 380, maximum: 620), spacing: 12)]
+    }
 
     private var filteredWindows: [RemoteWindowInfo] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -38,13 +71,23 @@ struct AppSwitcherSheet: View {
                     emptyOrFallbackView
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 12) {
+                        VStack(spacing: 12) {
                             if controller.isCompanionAvailable && !controller.isCompanionAccessibilityTrusted {
                                 accessibilityHintBanner
                             }
 
-                            ForEach(filteredWindows) { window in
-                                windowCard(window)
+                            if usesWideGrid {
+                                LazyVGrid(columns: gridColumns, spacing: 12) {
+                                    ForEach(filteredWindows) { window in
+                                        windowCard(window)
+                                    }
+                                }
+                            } else {
+                                LazyVStack(spacing: isSidePanel ? 10 : 12) {
+                                    ForEach(filteredWindows) { window in
+                                        windowCard(window)
+                                    }
+                                }
                             }
                         }
                         .padding(16)
@@ -68,7 +111,15 @@ struct AppSwitcherSheet: View {
                     }
                     .accessibilityLabel("Refresh windows")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if canToggleDockMode, let onToggleDockMode {
+                        Button {
+                            onToggleDockMode()
+                        } label: {
+                            Image(systemName: isSidePanel ? "arrow.up.left.and.arrow.down.right" : "sidebar.right")
+                        }
+                        .accessibilityLabel(isSidePanel ? "Expand to wide sheet" : "Dock to side panel")
+                    }
                     Button("Done") { onDismiss() }
                         .fontWeight(.semibold)
                 }
@@ -77,27 +128,25 @@ struct AppSwitcherSheet: View {
                 await controller.refreshCompanionWindows()
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 
     private var quickShortcutsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 shortcutChip(title: "Mission Control", systemImage: "rectangle.3.group") {
-                    onDismiss()
+                    if !isSidePanel { onDismiss() }
                     controller.triggerMissionControl()
                 }
                 shortcutChip(title: "Prev App", systemImage: "arrow.uturn.backward.square") {
-                    onDismiss()
+                    if !isSidePanel { onDismiss() }
                     controller.sendKeyCombo(modifiers: [RFBKeysym.commandLeft], keysym: RFBKeysym.tab)
                 }
                 shortcutChip(title: "Next Window", systemImage: "macwindow.on.rectangle") {
-                    onDismiss()
+                    if !isSidePanel { onDismiss() }
                     controller.cycleAppWindows()
                 }
                 shortcutChip(title: "Spotlight", systemImage: "magnifyingglass") {
-                    onDismiss()
+                    if !isSidePanel { onDismiss() }
                     controller.openSpotlight()
                 }
             }
@@ -154,6 +203,7 @@ struct AppSwitcherSheet: View {
                     if isCurrent {
                         Text("Active")
                             .font(.caption2.weight(.semibold))
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.green.opacity(0.18), in: Capsule())
@@ -179,6 +229,7 @@ struct AppSwitcherSheet: View {
                         Text("Shell")
                             .font(.caption.weight(.semibold))
                     }
+                    .fixedSize()
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(Color.green.opacity(0.18), in: Capsule())
@@ -196,6 +247,7 @@ struct AppSwitcherSheet: View {
                         Text("Read")
                             .font(.caption.weight(.semibold))
                     }
+                    .fixedSize()
                     .padding(.horizontal, 11)
                     .padding(.vertical, 8)
                     .background(Color.accentColor.opacity(0.15), in: Capsule())

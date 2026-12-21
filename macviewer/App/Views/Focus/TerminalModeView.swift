@@ -5,6 +5,7 @@ import UIKit
 /// streams live output automatically, and sends commands/keys inline without leaving the screen
 /// or resizing the remote desktop.
 struct TerminalModeView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @ObservedObject var controller: RemoteSessionController
     let onOpenApps: () -> Void
     let onShowRawScreen: () -> Void
@@ -14,7 +15,12 @@ struct TerminalModeView: View {
     @State private var fontSize: CGFloat = 13.5
     @State private var softWrap: Bool = true
     @State private var isRawKeyMode: Bool = false
+    @State private var hasAdjustedInitialFont = false
     @FocusState private var isCommandFocused: Bool
+
+    private var horizontalPadding: CGFloat {
+        sizeClass == .regular ? 18 : 12
+    }
 
     private var windowTitle: String {
         let t = controller.terminalWindow?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -34,6 +40,12 @@ struct TerminalModeView: View {
         .preferredColorScheme(.dark)
         .transaction { $0.animation = nil }
         .onAppear {
+            if !hasAdjustedInitialFont {
+                hasAdjustedInitialFont = true
+                if sizeClass == .regular {
+                    fontSize = 14.5
+                }
+            }
             if !isRawKeyMode {
                 isCommandFocused = true
             }
@@ -157,7 +169,7 @@ struct TerminalModeView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Close terminal mode")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, horizontalPadding)
         .padding(.vertical, 8)
         .background(Color(red: 0.067, green: 0.078, blue: 0.102))
     }
@@ -245,7 +257,7 @@ struct TerminalModeView: View {
                 .frame(height: 18)
                 .id("terminal-bottom-anchor")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, horizontalPadding)
         .padding(.top, 10)
     }
 

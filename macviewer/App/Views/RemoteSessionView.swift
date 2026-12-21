@@ -28,13 +28,43 @@ struct RemoteSessionView: View {
     @State private var zoomCommand: ZoomCommand?
     @State private var zoomCommandToken = 0
     @State private var isHUDCollapsed = false
+    @State private var isPadControlRailVisible = true
     @State private var activeSheet: FocusSheet?
+    @State private var isInspectorExpandedToSheet = false
     @State private var isTerminalModePresented = false
     @State private var dismissedLockOverlay = false
     @State private var manualUnlockPassword = ""
     @FocusState private var isUnlockFieldFocused: Bool
 
     private var isCompactPhone: Bool { sizeClass == .compact }
+
+    private var currentBottomChromeInset: CGFloat {
+        if controller.isKeyboardVisible { return 0 }
+        if isCompactPhone { return 132 }
+        if isHUDCollapsed { return 0 }
+        return isPadControlRailVisible ? 106 : 62
+    }
+
+    private func canUseSideInspector(for size: CGSize) -> Bool {
+        !isCompactPhone && size.width >= 1000 && size.width > size.height
+    }
+
+    private func isSideInspectorActive(for size: CGSize) -> Bool {
+        canUseSideInspector(for: size) && !isInspectorExpandedToSheet && activeSheet != nil
+    }
+
+    private func sideInspectorWidth(for size: CGSize) -> CGFloat {
+        min(420, max(360, (size.width * 0.31).rounded()))
+    }
+
+    private func toggleOrOpenSheet(_ target: FocusSheet, inSideInspector: Bool) {
+        controller.isTapToReadArmed = false
+        if inSideInspector && activeSheet == target && !isInspectorExpandedToSheet {
+            activeSheet = nil
+        } else {
+            activeSheet = target
+        }
+    }
 
     init(
         host: MacHost,
@@ -51,6 +81,141 @@ struct RemoteSessionView: View {
     }
 
     var body: some View {
+        GeometryReader { geo in
+            let canDockSide = canUseSideInspector(for: geo.size)
+            let sideActive = isSideInspectorActive(for: geo.size)
+            let inspectorW = sideActive ? sideInspectorWidth(for: geo.size) : 0
+            let desktopW = max(320, geo.size.width - inspectorW)
+            let modalSheetBinding = Binding<FocusSheet?>(
+                get: { sideActive ? nil : activeSheet },
+                set: { newValue in
+                    if newValue == nil {
+                        activeSheet = nil
+                        isInspectorExpandedToSheet = false
+                    }
+                }
+            )
+
+            HStack(spacing: 0) {
+                desktopWorkspace(
+                    availableWidth: desktopW,
+                    canDockSideInspector: canDockSide
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if sideActive, let panelSheet = activeSheet {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(width: 1)
+                        .ignoresSafeArea()
+
+                    focusSheetContent(
+                        for: panelSheet,
+                        isSidePanel: true,
+                        canToggleDockMode: canDockSide
+                    )
+                    .frame(width: inspectorW)
+                    .frame(maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+                }
+            }
+            .background(Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea())
+            .sheet(item: modalSheetBinding) { sheet in
+                modalSheetView(for: sheet, canToggleDockMode: canDockSide)
+            }
+        }
+        .transaction { $0.animation = nil }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .fullScreenCover(isPresented: $isTerminalModePresented) {
+            TerminalModeView(
+                controller: controller,
+                onOpenApps: {
+                    isTerminalModePresented = false
+                    activeSheet = .apps
+                },
+                onShowRawScreen: {
+                    isTerminalModePresented = false
+                    if let win = controller.terminalWindow, let rect = controller.framebufferRect(for: win) {
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                },
+                onClose: {
+                    isTerminalModePresented = false
+                }
+            )
+        }
+        .onAppear {
+            if isDemoPreview {
+                controller.loadDemoPreviewFrame()
+                if initialDemoSheet == "apps" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .apps }
+                } else if initialDemoSheet == "controls" {
+                    controller.loadDemoControlsPreview()
+                } else if initialDemoSheet == "terminal" {
+                    controller.loadDemoTerminalMode()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { isTerminalModePresented = true }
+                } else if initialDemoSheet == "antigravity" {
+                    controller.loadDemoAntigravityReader()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
+                } else if initialDemoSheet == "reader" {
+                    controller.readCurrentContext()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
+                }
+            } else {
+                controller.connect(host: host, password: password)
+            }
+        }
+        .onDisappear {
+            controller.disconnect()
+        }
+    }
+
+    private func detents(for sheet: FocusSheet) -> Set<PresentationDetent> {
+        switch sheet {
+        case .apps, .controls:
+            return [.medium, .large]
+        case .reader:
+            return [.large]
+        case .composer:
+            return [.medium]
+        }
+    }
+
+    @ViewBuilder
+    private func modalSheetView(for sheet: FocusSheet, canToggleDockMode: Bool) -> some View {
+        let content = focusSheetContent(
+            for: sheet,
+            isSidePanel: false,
+            canToggleDockMode: canToggleDockMode
+        )
+
+        if isCompactPhone {
+            content
+                .presentationDetents(detents(for: sheet))
+                .presentationDragIndicator(.visible)
+        } else if #available(iOS 18.0, *) {
+            switch sheet {
+            case .composer:
+                content
+                    .presentationSizing(.form)
+                    .presentationDragIndicator(.visible)
+            case .apps, .reader, .controls:
+                content
+                    .presentationSizing(.page)
+                    .presentationDragIndicator(.visible)
+            }
+        } else {
+            content
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    @ViewBuilder
+    private func desktopWorkspace(
+        availableWidth: CGFloat,
+        canDockSideInspector: Bool
+    ) -> some View {
         ZStack {
             Color(red: 0.04, green: 0.05, blue: 0.07)
                 .ignoresSafeArea()
@@ -62,7 +227,7 @@ struct RemoteSessionView: View {
                 interactionMode: controller.interactionMode,
                 displayScaleMode: controller.displayScaleMode,
                 isTapToReadArmed: controller.isTapToReadArmed,
-                bottomChromeInset: isCompactPhone ? 132 : 0,
+                bottomChromeInset: currentBottomChromeInset,
                 isKeyboardVisible: $controller.isKeyboardVisible,
                 zoomCommand: zoomCommand,
                 zoomCommandToken: zoomCommandToken,
@@ -112,10 +277,13 @@ struct RemoteSessionView: View {
             )
             .ignoresSafeArea()
 
-            // On-demand floating thumb-sized control pills directly over the front Mac window
+            // On-demand floating touch-sized control pills directly over the front Mac window
             if controller.isFloatingControlsVisible && !controller.isKeyboardVisible && !controller.isRemoteScreenLocked {
                 FloatingControlsOverlayView(
                     controller: controller,
+                    topInset: controller.isTapToReadArmed ? 58 : 20,
+                    bottomInset: currentBottomChromeInset > 0 ? currentBottomChromeInset + 12 : 24,
+                    maxControls: isCompactPhone ? 7 : 10,
                     onOpenControlsSheet: { activeSheet = .controls }
                 )
             }
@@ -129,7 +297,10 @@ struct RemoteSessionView: View {
             if isCompactPhone {
                 compactPhoneOverlay
             } else {
-                regularPadOverlay
+                regularPadOverlay(
+                    availableWidth: availableWidth,
+                    canDockSideInspector: canDockSideInspector
+                )
             }
 
             if let toast = controller.statusToast {
@@ -142,123 +313,149 @@ struct RemoteSessionView: View {
                         .padding(.vertical, 8)
                         .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.9), in: Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.75))
-                        .padding(.bottom, isCompactPhone ? 138 : 24)
+                        .padding(.bottom, currentBottomChromeInset > 0 ? currentBottomChromeInset + 10 : 24)
                 }
                 .allowsHitTesting(false)
             }
         }
-        .transaction { $0.animation = nil }
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .apps:
-                AppSwitcherSheet(
-                    controller: controller,
-                    onSelectWindow: { window, action in
-                        switch action {
-                        case .openTerminal:
-                            activeSheet = nil
-                            controller.openTerminalMode(for: window) { rect in
-                                issueZoomCommand(.frameRect(rect))
-                            }
-                            isTerminalModePresented = true
-                        case .openReader:
-                            controller.focusWindow(window) { rect in
-                                issueZoomCommand(.frameRect(rect))
-                            }
-                            controller.readWindow(window)
-                            activeSheet = .reader
-                        case .frameLive:
-                            activeSheet = nil
-                            controller.focusWindow(window) { rect in
-                                issueZoomCommand(.frameRect(rect))
-                            }
-                        }
-                    },
-                    onCloseWindow: { window in
-                        controller.closeWindowFromSwitcher(window)
-                    },
-                    onDismiss: { activeSheet = nil }
-                )
+    }
 
-            case .reader:
-                WindowReaderSheet(
-                    controller: controller,
-                    onOpenComposer: {
-                        activeSheet = .composer
-                    },
-                    onJumpToLive: {
+    @ViewBuilder
+    private func focusSheetContent(
+        for sheet: FocusSheet,
+        isSidePanel: Bool,
+        canToggleDockMode: Bool
+    ) -> some View {
+        let toggleDockAction: (() -> Void)? = canToggleDockMode ? {
+            isInspectorExpandedToSheet.toggle()
+        } : nil
+
+        switch sheet {
+        case .apps:
+            AppSwitcherSheet(
+                controller: controller,
+                isSidePanel: isSidePanel,
+                isWideModal: !isCompactPhone && !isSidePanel,
+                canToggleDockMode: canToggleDockMode,
+                onToggleDockMode: toggleDockAction,
+                onSelectWindow: { window, action in
+                    switch action {
+                    case .openTerminal:
                         activeSheet = nil
-                        if let win = controller.focusedWindow, let rect = controller.framebufferRect(for: win) {
+                        isInspectorExpandedToSheet = false
+                        controller.openTerminalMode(for: window) { rect in
                             issueZoomCommand(.frameRect(rect))
                         }
-                    },
-                    onDismiss: { activeSheet = nil }
-                )
-
-            case .composer:
-                DraftComposerSheet(
-                    controller: controller,
-                    onSwitchToDirectKeyboard: {
-                        activeSheet = nil
-                        controller.isKeyboardVisible = true
-                    },
-                    onDismiss: { activeSheet = nil }
-                )
-
-            case .controls:
-                WindowControlsSheet(
-                    controller: controller,
-                    onToggleFloatingPills: {
-                        controller.isFloatingControlsVisible.toggle()
-                    },
-                    onDismiss: { activeSheet = nil }
-                )
-            }
-        }
-        .fullScreenCover(isPresented: $isTerminalModePresented) {
-            TerminalModeView(
-                controller: controller,
-                onOpenApps: {
-                    isTerminalModePresented = false
-                    activeSheet = .apps
+                        isTerminalModePresented = true
+                    case .openReader:
+                        controller.focusWindow(window) { rect in
+                            issueZoomCommand(.frameRect(rect))
+                        }
+                        controller.readWindow(window)
+                        activeSheet = .reader
+                    case .frameLive:
+                        if !isSidePanel {
+                            activeSheet = nil
+                            isInspectorExpandedToSheet = false
+                        }
+                        controller.focusWindow(window) { rect in
+                            issueZoomCommand(.frameRect(rect))
+                        }
+                    }
                 },
-                onShowRawScreen: {
-                    isTerminalModePresented = false
-                    if let win = controller.terminalWindow, let rect = controller.framebufferRect(for: win) {
+                onCloseWindow: { window in
+                    controller.closeWindowFromSwitcher(window)
+                },
+                onDismiss: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
+                }
+            )
+
+        case .reader:
+            WindowReaderSheet(
+                controller: controller,
+                isSidePanel: isSidePanel,
+                isWideModal: !isCompactPhone && !isSidePanel,
+                canToggleDockMode: canToggleDockMode,
+                onToggleDockMode: toggleDockAction,
+                onOpenComposer: {
+                    activeSheet = .composer
+                },
+                onJumpToLive: {
+                    if !isSidePanel {
+                        activeSheet = nil
+                        isInspectorExpandedToSheet = false
+                    }
+                    if let win = controller.focusedWindow, let rect = controller.framebufferRect(for: win) {
                         issueZoomCommand(.frameRect(rect))
                     }
                 },
-                onClose: {
-                    isTerminalModePresented = false
+                onDismiss: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
+                }
+            )
+
+        case .composer:
+            DraftComposerSheet(
+                controller: controller,
+                isSidePanel: isSidePanel,
+                canToggleDockMode: canToggleDockMode,
+                onToggleDockMode: toggleDockAction,
+                onSwitchToDirectKeyboard: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
+                    controller.isKeyboardVisible = true
+                },
+                onDismiss: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
+                }
+            )
+
+        case .controls:
+            WindowControlsSheet(
+                controller: controller,
+                isSidePanel: isSidePanel,
+                canToggleDockMode: canToggleDockMode,
+                onToggleDockMode: toggleDockAction,
+                onToggleFloatingPills: {
+                    controller.isFloatingControlsVisible.toggle()
+                    if controller.isFloatingControlsVisible {
+                        Task { await controller.refreshActiveWindowControls() }
+                    }
+                },
+                onDismiss: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
                 }
             )
         }
-        .onAppear {
-            if isDemoPreview {
-                controller.loadDemoPreviewFrame()
-                if initialDemoSheet == "apps" {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .apps }
-                } else if initialDemoSheet == "controls" {
-                    controller.loadDemoControlsPreview()
-                } else if initialDemoSheet == "terminal" {
-                    controller.loadDemoTerminalMode()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { isTerminalModePresented = true }
-                } else if initialDemoSheet == "antigravity" {
-                    controller.loadDemoAntigravityReader()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
-                } else if initialDemoSheet == "reader" {
-                    controller.readCurrentContext()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
-                }
-            } else {
-                controller.connect(host: host, password: password)
+    }
+
+    // MARK: - Shared Tap-to-Read Armed Banner
+
+    private var tapToReadBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "viewfinder")
+                .font(.subheadline.weight(.semibold))
+            Text("Tap any window to read fitted text")
+                .font(.caption.weight(.semibold))
+            Button("Cancel") {
+                controller.isTapToReadArmed = false
             }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.white.opacity(0.2), in: Capsule())
         }
-        .onDisappear {
-            controller.disconnect()
-        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.cyan.opacity(0.88), in: Capsule())
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+        .padding(.top, 10)
     }
 
     // MARK: - iPhone Focus Overlay (Clean Unobstructed Top + Thumb-Zone Bottom Control Rail & Dock)
@@ -266,25 +463,7 @@ struct RemoteSessionView: View {
     private var compactPhoneOverlay: some View {
         VStack(spacing: 8) {
             if controller.isTapToReadArmed {
-                HStack(spacing: 8) {
-                    Image(systemName: "viewfinder")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Tap any window to read fitted text")
-                        .font(.caption.weight(.semibold))
-                    Button("Cancel") {
-                        controller.isTapToReadArmed = false
-                    }
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.white.opacity(0.2), in: Capsule())
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.cyan.opacity(0.88), in: Capsule())
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                .padding(.top, 10)
+                tapToReadBanner
             }
 
             Spacer()
@@ -611,137 +790,544 @@ struct RemoteSessionView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - iPad Top HUD (Preserved + Upgraded with Focus Tools)
+    // MARK: - iPad Large-Screen Overlay (Unobstructed Top + Centered Bottom Control Rail & Command Dock)
 
-    private var regularPadOverlay: some View {
-        VStack {
-            if isHUDCollapsed {
-                HStack {
-                    Spacer()
-                    Button {
-                        isHUDCollapsed = false
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle().fill(statusColor).frame(width: 7, height: 7)
-                            Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+    private func regularPadOverlay(
+        availableWidth: CGFloat,
+        canDockSideInspector: Bool
+    ) -> some View {
+        VStack(spacing: 0) {
+            if controller.isTapToReadArmed {
+                tapToReadBanner
+            }
+
+            Spacer()
+
+            if !controller.isKeyboardVisible {
+                if isHUDCollapsed {
+                    HStack {
+                        Spacer()
+                        Button {
+                            isHUDCollapsed = false
+                        } label: {
+                            HStack(spacing: 7) {
+                                Circle()
+                                    .fill(statusColor)
+                                    .frame(width: 8, height: 8)
+                                Text(host.name)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 140)
+                                if controller.hasBlockingDialogInFront {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                Image(systemName: "chevron.up")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 9)
+                            .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.86), in: Capsule())
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .environment(\.colorScheme, .dark)
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    controller.hasBlockingDialogInFront ? Color.accentColor.opacity(0.6) : .white.opacity(0.20),
+                                    lineWidth: controller.hasBlockingDialogInFront ? 1.1 : 0.75
+                                )
+                            )
+                            .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand MacViewer controls")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                } else {
+                    VStack(spacing: 7) {
+                        if isPadControlRailVisible {
+                            padActiveWindowControlRail(
+                                availableWidth: availableWidth,
+                                canDockSideInspector: canDockSideInspector
+                            )
+                        }
+
+                        padCommandDock(
+                            availableWidth: availableWidth,
+                            canDockSideInspector: canDockSideInspector
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+            }
+        }
+    }
+
+    private func padActiveWindowControlRail(
+        availableWidth: CGFloat,
+        canDockSideInspector: Bool
+    ) -> some View {
+        let maxRailWidth = min(max(320, availableWidth - 28), 980)
+        let controls = controller.railWindowControls(maxDynamic: 8)
+        let showPrevLabel = availableWidth >= 900
+
+        let railItems = HStack(spacing: 6) {
+            if let win = controller.focusedWindow {
+                Button {
+                    if let rect = controller.framebufferRect(for: win) {
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if let bundleID = win.bundleID, let uiImg = controller.appIcons[bundleID] {
+                            Image(uiImage: uiImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 15, height: 15)
+                                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                        } else {
+                            Image(systemName: win.isTerminalApp ? "terminal.fill" : "macwindow")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(win.isTerminalApp ? .green : .white.opacity(0.8))
+                        }
+                        Text(win.appName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .frame(maxWidth: 130)
+                    }
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Frame \(win.appName)")
+            }
+
+            Button {
+                controller.switchToPreviousWindow { rect in
+                    issueZoomCommand(.frameRect(rect))
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11, weight: .semibold))
+                    if showPrevLabel {
+                        Text("Prev")
+                            .font(.system(size: 12, weight: .semibold))
                     }
                 }
-            } else {
-                HStack(spacing: 8) {
-                    Button {
-                        controller.disconnect()
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 32, height: 32)
-                            .background(.white.opacity(0.12), in: Circle())
-                    }
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, showPrevLabel ? 9 : 8)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Switch to previous Mac window")
 
-                    HStack(spacing: 6) {
-                        Circle().fill(statusColor).frame(width: 8, height: 8)
-                        Text(host.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if case .connected(_, let w, let h) = controller.connectionState {
-                            Text("\(w)×\(h)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.65))
-                                .fixedSize()
+            Divider()
+                .frame(height: 16)
+                .overlay(.white.opacity(0.18))
+                .padding(.horizontal, 1)
+
+            ForEach(controls) { control in
+                Button {
+                    controller.performControlAction(control)
+                } label: {
+                    HStack(spacing: 4) {
+                        if let icon = railIcon(for: control) {
+                            Image(systemName: icon)
+                                .font(.system(size: 11, weight: .bold))
                         }
+                        Text(railLabel(for: control))
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 4)
+                    .foregroundStyle(railForeground(for: control))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(railBackground(for: control), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(railBorder(for: control), lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
 
-                    Divider().frame(height: 18).overlay(.white.opacity(0.2))
-
-                    Button {
-                        activeSheet = .apps
-                    } label: {
-                        Label("Apps", systemImage: "rectangle.3.group")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(.white.opacity(0.12), in: Capsule())
-                    }
-
-                    Button {
-                        controller.readCurrentContext()
-                        activeSheet = .reader
-                    } label: {
-                        Label("Read", systemImage: "doc.plaintext")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(.white.opacity(0.12), in: Capsule())
-                    }
-
-                    Button {
-                        controller.isKeyboardVisible.toggle()
-                    } label: {
-                        Image(systemName: controller.isKeyboardVisible ? "keyboard.fill" : "keyboard")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 34, height: 32)
-                            .background(controller.isKeyboardVisible ? Color.accentColor : Color.white.opacity(0.12), in: Capsule())
-                    }
-
-                    Button {
-                        controller.interactionMode = controller.interactionMode == .pan ? .mouseDrag : .pan
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: controller.interactionMode.systemImage).font(.caption.weight(.semibold))
-                            Text(controller.interactionMode.label).font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(controller.interactionMode == .mouseDrag ? Color.orange.opacity(0.85) : Color.white.opacity(0.12), in: Capsule())
-                    }
-
-                    Menu {
-                        ForEach(DisplayScaleMode.allCases, id: \.self) { mode in
-                            Button {
-                                controller.displayScaleMode = mode
-                                issueZoomCommand(.applyMode(mode))
-                            } label: {
-                                Label(mode.title, systemImage: controller.displayScaleMode == mode ? "checkmark" : mode.systemImage)
-                            }
-                        }
-                        Divider()
-                        Button { issueZoomCommand(.zoomIn) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
-                        Button { issueZoomCommand(.zoomOut) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "textformat.size").font(.caption.weight(.semibold))
-                            Text("\(controller.currentZoomPercent)%").font(.caption.monospacedDigit().weight(.semibold))
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(.white.opacity(0.12), in: Capsule())
-                    }
-
-                    Button {
-                        isHUDCollapsed = true
-                    } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 28, height: 32)
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
+            Button {
+                toggleOrOpenSheet(.controls, inSideInspector: canDockSideInspector)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("All")
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                .background(
+                    activeSheet == .controls ? Color.accentColor.opacity(0.85) : .white.opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
             }
-            Spacer()
+            .buttonStyle(.plain)
+            .accessibilityLabel("All window controls")
         }
-        .padding(.top, 8)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+
+        return ViewThatFits(in: .horizontal) {
+            railItems
+            ScrollView(.horizontal, showsIndicators: false) {
+                railItems
+            }
+            .frame(maxWidth: maxRailWidth)
+        }
+        .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.84), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    controller.hasBlockingDialogInFront ? Color.accentColor.opacity(0.6) : .white.opacity(0.16),
+                    lineWidth: controller.hasBlockingDialogInFront ? 1.15 : 0.75
+                )
+        )
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+    }
+
+    private func padCommandDock(
+        availableWidth: CGFloat,
+        canDockSideInspector: Bool
+    ) -> some View {
+        let maxDockWidth = max(320, availableWidth - 28)
+        let showHostInfo = availableWidth >= 1040
+        let showDualReadAndTerminal = availableWidth >= 920
+        let showSecondaryLabels = availableWidth >= 880
+        let focusedIsTerminal = controller.focusedWindow?.isTerminalApp == true
+
+        let dockItems = HStack(spacing: 6) {
+            // Host status badge
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                if showHostInfo {
+                    Text(host.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: 130)
+                    if case .connected(_, let w, let h) = controller.connectionState {
+                        Text("\(w)×\(h)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.6))
+                            .fixedSize()
+                    }
+                }
+            }
+            .padding(.horizontal, showHostInfo ? 6 : 4)
+
+            Divider()
+                .frame(height: 20)
+                .overlay(.white.opacity(0.18))
+
+            // 1. Apps / Mission Control
+            padDockButton(
+                title: "Apps",
+                systemImage: "rectangle.3.group",
+                active: activeSheet == .apps
+            ) {
+                toggleOrOpenSheet(.apps, inSideInspector: canDockSideInspector)
+            }
+
+            // 2. Context-aware Live Terminal + Fitted Reader
+            if let win = controller.focusedWindow, focusedIsTerminal {
+                padDockButton(
+                    title: "Terminal",
+                    systemImage: "terminal.fill",
+                    active: isTerminalModePresented,
+                    tint: .green,
+                    emphasizedIdle: true
+                ) {
+                    controller.isTapToReadArmed = false
+                    controller.openTerminalMode(for: win) { rect in
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                    isTerminalModePresented = true
+                }
+            }
+
+            if !focusedIsTerminal || showDualReadAndTerminal {
+                padDockButton(
+                    title: "Read",
+                    systemImage: "doc.plaintext",
+                    active: activeSheet == .reader
+                ) {
+                    if canDockSideInspector && activeSheet == .reader && !isInspectorExpandedToSheet {
+                        activeSheet = nil
+                    } else {
+                        controller.isTapToReadArmed = false
+                        controller.readCurrentContext()
+                        activeSheet = .reader
+                    }
+                }
+            }
+
+            // 3. Tap-a-Window Lens
+            padDockButton(
+                title: "Tap Text",
+                systemImage: "viewfinder",
+                active: controller.isTapToReadArmed,
+                tint: .cyan
+            ) {
+                controller.isTapToReadArmed.toggle()
+                if controller.isTapToReadArmed {
+                    issueZoomCommand(.applyMode(.fit))
+                }
+            }
+
+            // 4. On-Window Floating Controls Overlay Toggle
+            padDockButton(
+                title: controller.isFloatingControlsVisible ? "Pills: ON" : "Pills",
+                systemImage: controller.isFloatingControlsVisible ? "slider.horizontal.below.square.filled.and.square" : "slider.horizontal.3",
+                active: controller.isFloatingControlsVisible,
+                tint: .accentColor
+            ) {
+                controller.isTapToReadArmed = false
+                controller.isFloatingControlsVisible.toggle()
+                if controller.isFloatingControlsVisible {
+                    Task { await controller.refreshActiveWindowControls() }
+                }
+            }
+
+            Divider()
+                .frame(height: 20)
+                .overlay(.white.opacity(0.18))
+
+            // 5. Direct / Hardware Keyboard
+            padDockButton(
+                title: nil,
+                systemImage: controller.isKeyboardVisible ? "keyboard.fill" : "keyboard",
+                active: controller.isKeyboardVisible,
+                accessibilityLabel: controller.isKeyboardVisible ? "Hide Keyboard" : "Show Keyboard"
+            ) {
+                controller.isTapToReadArmed = false
+                controller.isKeyboardVisible.toggle()
+            }
+
+            // 6. Draft & Send Text Composer (Dictation / IME / Quick Replies)
+            padDockButton(
+                title: showSecondaryLabels ? "Draft" : nil,
+                systemImage: "text.bubble",
+                active: activeSheet == .composer,
+                accessibilityLabel: "Draft & Send Text"
+            ) {
+                toggleOrOpenSheet(.composer, inSideInspector: canDockSideInspector)
+            }
+
+            // 7. Pan vs Mouse Drag Mode
+            padDockButton(
+                title: showSecondaryLabels ? controller.interactionMode.label : nil,
+                systemImage: controller.interactionMode.systemImage,
+                active: controller.interactionMode == .mouseDrag,
+                tint: .orange,
+                accessibilityLabel: controller.interactionMode == .pan ? "Switch to Mouse Drag" : "Switch to Pan"
+            ) {
+                controller.interactionMode = controller.interactionMode == .pan ? .mouseDrag : .pan
+            }
+
+            // 8. Zoom & Framing Menu
+            Menu {
+                ForEach(DisplayScaleMode.allCases, id: \.self) { mode in
+                    Button {
+                        controller.displayScaleMode = mode
+                        issueZoomCommand(.applyMode(mode))
+                    } label: {
+                        Label(mode.title, systemImage: controller.displayScaleMode == mode ? "checkmark" : mode.systemImage)
+                    }
+                }
+                Divider()
+                Button { issueZoomCommand(.zoomIn) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
+                Button { issueZoomCommand(.zoomOut) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
+                Divider()
+                if let win = controller.focusedWindow, let rect = controller.framebufferRect(for: win) {
+                    Button {
+                        issueZoomCommand(.frameRect(rect))
+                    } label: {
+                        Label("Frame \(win.appName)", systemImage: "macwindow")
+                    }
+                }
+                Button {
+                    issueZoomCommand(.applyMode(.fit))
+                } label: {
+                    Label("Fit Whole Desktop", systemImage: "viewfinder")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if showSecondaryLabels {
+                        Image(systemName: "textformat.size")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Text("\(controller.currentZoomPercent)%")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(.white.opacity(0.11), in: Capsule())
+            }
+            .accessibilityLabel("Zoom options (\(controller.currentZoomPercent) percent)")
+
+            // 9. More Tools & Safe Disconnect
+            Menu {
+                Button {
+                    toggleOrOpenSheet(.controls, inSideInspector: canDockSideInspector)
+                } label: {
+                    Label("All Window Controls…", systemImage: "slider.horizontal.3")
+                }
+                Button {
+                    toggleOrOpenSheet(.composer, inSideInspector: canDockSideInspector)
+                } label: {
+                    Label("Draft & Send Text…", systemImage: "text.bubble")
+                }
+                if focusedIsTerminal && !showDualReadAndTerminal {
+                    Button {
+                        controller.isTapToReadArmed = false
+                        controller.readCurrentContext()
+                        activeSheet = .reader
+                    } label: {
+                        Label("Read Active Window", systemImage: "doc.plaintext")
+                    }
+                }
+                Button {
+                    controller.switchToPreviousWindow { rect in
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                } label: {
+                    Label("Previous Window", systemImage: "arrow.uturn.backward")
+                }
+                Divider()
+                Button {
+                    isPadControlRailVisible.toggle()
+                } label: {
+                    Label(
+                        isPadControlRailVisible ? "Hide Window Control Rail" : "Show Window Control Rail",
+                        systemImage: isPadControlRailVisible ? "rectangle.bottomhalf.inset.filled" : "rectangle.split.1x2"
+                    )
+                }
+                if controller.hasSavedSessionPassword {
+                    Button {
+                        dismissedLockOverlay = false
+                        controller.unlockWithSavedPassword()
+                    } label: {
+                        Label("Unlock Mac (Saved Password)", systemImage: "lock.open")
+                    }
+                }
+                Button {
+                    controller.requestRefresh()
+                } label: {
+                    Label("Refresh Screen", systemImage: "arrow.clockwise")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    controller.disconnect()
+                    onClose()
+                } label: {
+                    Label("Disconnect", systemImage: "xmark.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.11), in: Circle())
+            }
+            .accessibilityLabel("More actions")
+
+            // 10. Collapse HUD for full unobstructed desktop
+            Button {
+                isHUDCollapsed = true
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .frame(width: 30, height: 34)
+                    .background(.white.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Collapse controls bar")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+
+        return ViewThatFits(in: .horizontal) {
+            dockItems
+            ScrollView(.horizontal, showsIndicators: false) {
+                dockItems
+            }
+            .frame(maxWidth: maxDockWidth)
+        }
+        .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.86), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(.white.opacity(0.20), lineWidth: 0.85)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        // Quick horizontal swipe on the dock flips straight to the previous Mac window!
+        .gesture(
+            DragGesture(minimumDistance: 36, coordinateSpace: .local)
+                .onEnded { value in
+                    if abs(value.translation.width) > abs(value.translation.height) * 1.4 {
+                        controller.switchToPreviousWindow { rect in
+                            issueZoomCommand(.frameRect(rect))
+                        }
+                    }
+                }
+        )
+    }
+
+    private func padDockButton(
+        title: String?,
+        systemImage: String,
+        active: Bool = false,
+        tint: Color = .accentColor,
+        emphasizedIdle: Bool = false,
+        accessibilityLabel: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.semibold))
+                if let title {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(emphasizedIdle && !active ? tint : .white)
+            .padding(.horizontal, title != nil ? 11 : 0)
+            .frame(minWidth: title != nil ? nil : 34, minHeight: 34, maxHeight: 34)
+            .background(
+                active ? tint.opacity(0.88) : (emphasizedIdle ? tint.opacity(0.20) : Color.white.opacity(0.11)),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(emphasizedIdle && !active ? tint.opacity(0.45) : .clear, lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel ?? title ?? systemImage)
     }
 
     // MARK: - Minimal Lock Screen Card (Auto-Unlock + Simple Name & Password)

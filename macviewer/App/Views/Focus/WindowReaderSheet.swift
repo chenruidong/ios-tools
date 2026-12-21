@@ -1,18 +1,47 @@
 import SwiftUI
 import UIKit
 
-/// Phone-fitted native vertical text reader for Mac windows (Terminals, Claude, Code, Notes, Safari).
-/// Eliminates horizontal panning and pinch-zooming completely.
+/// Screen-fitted native vertical text reader for Mac windows (Terminals, Claude, Code, Notes, Safari).
+/// Works as a modal sheet on iPhone / iPad portrait, or a live side-by-side reader panel on iPad landscape.
 struct WindowReaderSheet: View {
     @ObservedObject var controller: RemoteSessionController
+    let isSidePanel: Bool
+    let isWideModal: Bool
+    let canToggleDockMode: Bool
+    let onToggleDockMode: (() -> Void)?
     let onOpenComposer: () -> Void
     let onJumpToLive: () -> Void
     let onDismiss: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var presentationKind: ReaderPresentationKind = .document
     @State private var softWrapCode: Bool = true
     @State private var fontSize: CGFloat = 16
     @State private var didCopy = false
+
+    init(
+        controller: RemoteSessionController,
+        isSidePanel: Bool = false,
+        isWideModal: Bool = false,
+        canToggleDockMode: Bool = false,
+        onToggleDockMode: (() -> Void)? = nil,
+        onOpenComposer: @escaping () -> Void,
+        onJumpToLive: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.isSidePanel = isSidePanel
+        self.isWideModal = isWideModal
+        self.canToggleDockMode = canToggleDockMode
+        self.onToggleDockMode = onToggleDockMode
+        self.onOpenComposer = onOpenComposer
+        self.onJumpToLive = onJumpToLive
+        self.onDismiss = onDismiss
+    }
+
+    private var usesWideSheetLayout: Bool {
+        !isSidePanel && (isWideModal || sizeClass == .regular)
+    }
 
     private var reader: ReadWindowResponse? { controller.activeReader }
 
@@ -28,7 +57,15 @@ struct WindowReaderSheet: View {
             .navigationTitle(reader?.appName ?? "Reader")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if canToggleDockMode, let onToggleDockMode {
+                        Button {
+                            onToggleDockMode()
+                        } label: {
+                            Image(systemName: isSidePanel ? "arrow.up.left.and.arrow.down.right" : "sidebar.right")
+                        }
+                        .accessibilityLabel(isSidePanel ? "Expand to wide sheet" : "Dock to side panel")
+                    }
                     Button("Done") { onDismiss() }
                         .fontWeight(.semibold)
                 }
@@ -36,7 +73,7 @@ struct WindowReaderSheet: View {
             .onAppear {
                 if let kind = reader?.kind {
                     presentationKind = kind
-                    fontSize = (kind == .code) ? 14 : 17
+                    fontSize = (kind == .code) ? (sizeClass == .regular ? 14.5 : 14) : 17
                 }
             }
             .onChange(of: controller.activeReader?.capturedAt) { _, _ in
@@ -45,8 +82,6 @@ struct WindowReaderSheet: View {
                 }
             }
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
     }
 
     private func sourceBadge(_ source: ReaderContentSource) -> some View {
@@ -132,7 +167,7 @@ struct WindowReaderSheet: View {
             VStack(spacing: 14) {
                 ProgressView()
                     .scaleEffect(1.2)
-                Text("Extracting phone-fitted text…")
+                Text("Extracting fitted text…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -212,7 +247,9 @@ struct WindowReaderSheet: View {
                     .frame(height: 1)
                     .id("reader-bottom-anchor")
             }
-            .padding(18)
+            .padding(usesWideSheetLayout ? 24 : 18)
+            .frame(maxWidth: usesWideSheetLayout ? 740 : .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .background(Color(.systemBackground))
     }
@@ -279,14 +316,26 @@ struct WindowReaderSheet: View {
 
     private func actionButton(title: String, systemImage: String, emphasized: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: systemImage)
-                    .font(.subheadline.weight(.semibold))
-                Text(title)
-                    .font(.caption2.weight(.semibold))
+            Group {
+                if usesWideSheetLayout {
+                    HStack(spacing: 6) {
+                        Image(systemName: systemImage)
+                            .font(.subheadline.weight(.semibold))
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.vertical, 9)
+                } else {
+                    VStack(spacing: 3) {
+                        Image(systemName: systemImage)
+                            .font(.subheadline.weight(.semibold))
+                        Text(title)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .padding(.vertical, 7)
+                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
             .background(
                 emphasized ? Color.accentColor : Color.secondary.opacity(0.12),
                 in: RoundedRectangle(cornerRadius: 11, style: .continuous)

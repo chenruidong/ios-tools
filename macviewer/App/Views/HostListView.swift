@@ -13,6 +13,18 @@ private struct ActiveDirectTerminal: Identifiable {
     let isDemoPreview: Bool
 }
 
+private enum ActiveCover: Identifiable {
+    case session(ActiveSession)
+    case directTerminal(ActiveDirectTerminal)
+
+    var id: UUID {
+        switch self {
+        case .session(let session): return session.id
+        case .directTerminal(let terminal): return terminal.id
+        }
+    }
+}
+
 struct HostListView: View {
     @ObservedObject var store: HostStore
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -21,8 +33,7 @@ struct HostListView: View {
     @State private var editingHost: MacHost?
     @State private var passwordPromptHost: MacHost?
     @State private var promptPassword: String = ""
-    @State private var activeSession: ActiveSession?
-    @State private var activeDirectTerminal: ActiveDirectTerminal?
+    @State private var activeCover: ActiveCover?
 
     let launchDemoSession: Bool
     let launchDemoDirectTerminal: Bool
@@ -110,43 +121,44 @@ struct HostListView: View {
                 Text("Sign in to \(host.name) (\(host.displayAddress))")
             }
         }
-        .fullScreenCover(item: $activeSession) { session in
-            RemoteSessionView(
-                host: session.host,
-                password: session.password,
-                isDemoPreview: session.isDemoPreview,
-                initialDemoSheet: session.isDemoPreview ? initialDemoSheet : nil
-            ) {
-                activeSession = nil
+        .fullScreenCover(item: $activeCover) { cover in
+            switch cover {
+            case .session(let session):
+                RemoteSessionView(
+                    host: session.host,
+                    password: session.password,
+                    isDemoPreview: session.isDemoPreview,
+                    initialDemoSheet: session.isDemoPreview ? initialDemoSheet : nil
+                ) {
+                    activeCover = nil
+                }
+            case .directTerminal(let term):
+                DirectTerminalView(
+                    host: term.host,
+                    isDemoPreview: term.isDemoPreview,
+                    onOpenDesktop: {
+                        let targetHost = term.host
+                        activeCover = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            connectTapped(targetHost)
+                        }
+                    },
+                    onClose: {
+                        activeCover = nil
+                    }
+                )
             }
         }
-        .fullScreenCover(item: $activeDirectTerminal) { term in
-            DirectTerminalView(
-                host: term.host,
-                isDemoPreview: term.isDemoPreview,
-                onOpenDesktop: {
-                    let targetHost = term.host
-                    activeDirectTerminal = nil
-                    DispatchQueue.main.async {
-                        connectTapped(targetHost)
-                    }
-                },
-                onClose: {
-                    activeDirectTerminal = nil
-                }
-            )
-        }
-        .transaction { $0.animation = nil }
         .onAppear {
             if launchDemoDirectTerminal {
                 store.loadDemoHostsIfNeeded()
-                if let first = store.hosts.first, activeDirectTerminal == nil {
-                    activeDirectTerminal = ActiveDirectTerminal(host: first, isDemoPreview: true)
+                if let first = store.hosts.first, activeCover == nil {
+                    activeCover = .directTerminal(ActiveDirectTerminal(host: first, isDemoPreview: true))
                 }
             } else if launchDemoSession {
                 store.loadDemoHostsIfNeeded()
-                if let first = store.hosts.first, activeSession == nil {
-                    activeSession = ActiveSession(host: first, password: "", isDemoPreview: true)
+                if let first = store.hosts.first, activeCover == nil {
+                    activeCover = .session(ActiveSession(host: first, password: "", isDemoPreview: true))
                 }
             }
         }
@@ -367,11 +379,11 @@ struct HostListView: View {
 
     private func launchSession(host: MacHost, password: String) {
         store.markConnected(host)
-        activeSession = ActiveSession(host: host, password: password, isDemoPreview: false)
+        activeCover = .session(ActiveSession(host: host, password: password, isDemoPreview: false))
     }
 
     private func openDirectTerminal(_ host: MacHost) {
         store.markConnected(host)
-        activeDirectTerminal = ActiveDirectTerminal(host: host, isDemoPreview: false)
+        activeCover = .directTerminal(ActiveDirectTerminal(host: host, isDemoPreview: false))
     }
 }

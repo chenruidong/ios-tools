@@ -24,6 +24,7 @@ struct RemoteSessionView: View {
     let onClose: () -> Void
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var controller = RemoteSessionController()
     @State private var zoomCommand: ZoomCommand?
     @State private var zoomCommandToken = 0
@@ -33,6 +34,8 @@ struct RemoteSessionView: View {
     @State private var isInspectorExpandedToSheet = false
     @State private var isTerminalModePresented = false
     @State private var dismissedLockOverlay = false
+    @State private var hasInitiatedSession = false
+    @State private var isClosingSession = false
     @State private var manualUnlockPassword = ""
     @State private var softwareKeyboardOverlap: CGFloat = 0
     @FocusState private var isUnlockFieldFocused: Bool
@@ -68,6 +71,34 @@ struct RemoteSessionView: View {
             activeSheet = nil
         } else {
             activeSheet = target
+        }
+    }
+
+    private func disconnectAndClose(fromMenu: Bool = false) {
+        isClosingSession = true
+        activeSheet = nil
+        isInspectorExpandedToSheet = false
+        isTerminalModePresented = false
+        controller.disconnect()
+
+        let performClose = {
+            dismiss()
+            onClose()
+        }
+
+        if fromMenu {
+            // Let UIKit finish tearing down the UIContextMenu / Menu popover before
+            // dismissing the enclosing fullScreenCover so iPadOS does not drop the transition.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                performClose()
+            }
+            // Fallback: if the cover ever stayed mounted, surface the Disconnected card's
+            // direct Close button instead of trapping the user on a frozen frame.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                isClosingSession = false
+            }
+        } else {
+            performClose()
         }
     }
 
@@ -170,6 +201,14 @@ struct RemoteSessionView: View {
                 }
             } else {
                 controller.connect(host: host, password: password)
+            }
+        }
+        .onChange(of: controller.connectionState) { _, newState in
+            switch newState {
+            case .connecting, .authenticating, .connected:
+                hasInitiatedSession = true
+            case .disconnected, .failed:
+                break
             }
         }
         .onDisappear {
@@ -753,8 +792,7 @@ struct RemoteSessionView: View {
                 }
                 Divider()
                 Button(role: .destructive) {
-                    controller.disconnect()
-                    onClose()
+                    disconnectAndClose(fromMenu: true)
                 } label: {
                     Label("Disconnect", systemImage: "xmark.circle")
                 }
@@ -779,7 +817,7 @@ struct RemoteSessionView: View {
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.20), lineWidth: 0.85))
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
         // Quick horizontal swipe on the dock flips straight to the previous Mac window!
-        .gesture(
+        .simultaneousGesture(
             DragGesture(minimumDistance: 36, coordinateSpace: .local)
                 .onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) * 1.4 {
@@ -1039,7 +1077,8 @@ struct RemoteSessionView: View {
         let showSecondaryLabels = availableWidth >= 880
         let focusedIsTerminal = controller.focusedWindow?.isTerminalApp == true
 
-        let dockItems = HStack(spacing: 6) {
+        let maxScrollWidth = max(200, maxDockWidth - 96)
+        let scrollableDockItems = HStack(spacing: 6) {
             // Host status badge
             HStack(spacing: 6) {
                 Circle()
@@ -1210,7 +1249,11 @@ struct RemoteSessionView: View {
                 .background(.white.opacity(0.11), in: Capsule())
             }
             .accessibilityLabel("Zoom options (\(controller.currentZoomPercent) percent)")
+        }
 
+        // Keep More (with Disconnect) and Collapse pinned outside ViewThatFits so SwiftUI
+        // never duplicates or re-measures the More Menu on every RFB frame update.
+        let pinnedTrailingControls = HStack(spacing: 6) {
             // 9. More Tools & Safe Disconnect
             Menu {
                 Button {
@@ -1271,8 +1314,7 @@ struct RemoteSessionView: View {
                 }
                 Divider()
                 Button(role: .destructive) {
-                    controller.disconnect()
-                    onClose()
+                    disconnectAndClose(fromMenu: true)
                 } label: {
                     Label("Disconnect", systemImage: "xmark.circle")
                 }
@@ -1298,17 +1340,21 @@ struct RemoteSessionView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Collapse controls bar")
         }
+
+        return HStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                scrollableDockItems
+                ScrollView(.horizontal, showsIndicators: false) {
+                    scrollableDockItems
+                }
+                .frame(maxWidth: maxScrollWidth)
+            }
+
+            pinnedTrailingControls
+        }
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-
-        return ViewThatFits(in: .horizontal) {
-            dockItems
-            ScrollView(.horizontal, showsIndicators: false) {
-                dockItems
-            }
-            .frame(maxWidth: maxDockWidth)
-        }
         .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.86), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .environment(\.colorScheme, .dark)
@@ -1318,7 +1364,7 @@ struct RemoteSessionView: View {
         )
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
         // Quick horizontal swipe on the dock flips straight to the previous Mac window!
-        .gesture(
+        .simultaneousGesture(
             DragGesture(minimumDistance: 36, coordinateSpace: .local)
                 .onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) * 1.4 {
@@ -1429,11 +1475,19 @@ struct RemoteSessionView: View {
                         .foregroundStyle(.white.opacity(0.85))
                     }
 
-                    Button("Show Mac Screen") {
-                        dismissedLockOverlay = true
+                    HStack(spacing: 18) {
+                        Button("Show Mac Screen") {
+                            dismissedLockOverlay = true
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.5))
+
+                        Button("Disconnect", role: .destructive) {
+                            disconnectAndClose(fromMenu: false)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.red.opacity(0.85))
                     }
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 4)
                 }
             }
@@ -1469,8 +1523,7 @@ struct RemoteSessionView: View {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.65))
                 Button("Cancel") {
-                    controller.disconnect()
-                    onClose()
+                    disconnectAndClose(fromMenu: false)
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
@@ -1501,13 +1554,13 @@ struct RemoteSessionView: View {
 
                 HStack(spacing: 12) {
                     Button("Close") {
-                        controller.disconnect()
-                        onClose()
+                        disconnectAndClose(fromMenu: false)
                     }
                     .buttonStyle(.bordered)
                     .tint(.white)
 
                     Button("Retry") {
+                        isClosingSession = false
                         controller.reconnect()
                     }
                     .buttonStyle(.borderedProminent)
@@ -1519,7 +1572,41 @@ struct RemoteSessionView: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.16)))
 
-        case .connected, .disconnected:
+        case .disconnected:
+            if hasInitiatedSession && !isDemoPreview && !isClosingSession {
+                VStack(spacing: 14) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.white.opacity(0.8))
+                    Text("Disconnected")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text(host.name)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+
+                    HStack(spacing: 12) {
+                        Button("Close") {
+                            disconnectAndClose(fromMenu: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+
+                        Button("Reconnect") {
+                            isClosingSession = false
+                            controller.reconnect()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: 300)
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.16)))
+            }
+
+        case .connected:
             EmptyView()
         }
     }

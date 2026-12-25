@@ -61,9 +61,13 @@ struct DraftComposerSheet: View {
                     .padding(.horizontal, 16)
                     .focused($isEditorFocused)
 
-                // Quick chips + terminal interrupts
+                // Quick chips + terminal interrupts + zero-prompt paste
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        SecurePasteChip(compact: true) { text in
+                            draftText += text
+                        }
+
                         ForEach(quickReplies, id: \.self) { phrase in
                             Button(phrase) {
                                 controller.sendDraftText(phrase, pressReturn: true)

@@ -870,7 +870,9 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
         // Avoid stacking a duplicate iPadOS shortcut bar above our custom macOS modifier accessory bar.
         inputAssistantItem.leadingBarButtonGroups = []
         inputAssistantItem.trailingBarButtonGroups = []
+        pasteConfiguration = ClipboardTextExtractor.makePasteConfiguration()
 
+        accessoryBar.pasteTarget = self
         accessoryBar.onKeyTap = { [weak self] keysym in
             guard let self else { return }
             let mods = self.consumeModifiers()
@@ -884,11 +886,6 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
                 self.activeModifiers.insert(mod)
             }
             self.accessoryBar.updateActiveModifiers(self.activeModifiers)
-        }
-        accessoryBar.onPaste = { [weak self] in
-            if let text = UIPasteboard.general.string, !text.isEmpty {
-                self?.onPasteClipboard?(text)
-            }
         }
         accessoryBar.onDraft = { [weak self] in
             self?.onOpenDraftComposer?()
@@ -917,6 +914,17 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
     override var inputAccessoryView: UIView? { accessoryBar }
 
     var hasText: Bool { true }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        ClipboardTextExtractor.canExtractText(from: itemProviders)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        ClipboardTextExtractor.loadText(from: itemProviders) { [weak self] text in
+            guard let text, !text.isEmpty else { return }
+            self?.onPasteClipboard?(text)
+        }
+    }
 
     func insertText(_ text: String) {
         let mods = consumeModifiers()
@@ -991,10 +999,16 @@ final class RFBKeyboardInputView: UIView, UIKeyInput, UITextInputTraits {
 final class RFBKeyboardAccessoryView: UIInputView {
     var onKeyTap: ((UInt32) -> Void)?
     var onModifierToggle: ((UInt32) -> Void)?
-    var onPaste: (() -> Void)?
     var onDraft: (() -> Void)?
     var onDismiss: (() -> Void)?
 
+    weak var pasteTarget: UIPasteConfigurationSupporting? {
+        didSet {
+            pasteControl.target = pasteTarget
+        }
+    }
+
+    let pasteControl: UIPasteControl
     private var modifierButtons: [UInt32: UIButton] = [:]
 
     override var intrinsicContentSize: CGSize {
@@ -1002,6 +1016,14 @@ final class RFBKeyboardAccessoryView: UIInputView {
     }
 
     init() {
+        let pasteConfig = UIPasteControl.Configuration()
+        pasteConfig.displayMode = .iconAndLabel
+        pasteConfig.cornerStyle = .fixed
+        pasteConfig.cornerRadius = 8
+        pasteConfig.baseForegroundColor = .white
+        pasteConfig.baseBackgroundColor = UIColor(red: 0.23, green: 0.25, blue: 0.30, alpha: 1.0)
+        self.pasteControl = UIPasteControl(configuration: pasteConfig)
+
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
         autoresizingMask = [.flexibleWidth]
         backgroundColor = UIColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 0.98)
@@ -1039,9 +1061,10 @@ final class RFBKeyboardAccessoryView: UIInputView {
         stack.addArrangedSubview(makeKeyButton(title: "↑", keysym: RFBKeysym.up))
         stack.addArrangedSubview(makeKeyButton(title: "→", keysym: RFBKeysym.right))
 
-        let pasteBtn = makeButton(title: "Paste", systemImage: nil, width: nil)
-        pasteBtn.addAction(UIAction { [weak self] _ in self?.onPaste?() }, for: .touchUpInside)
-        stack.addArrangedSubview(pasteBtn)
+        pasteControl.translatesAutoresizingMaskIntoConstraints = false
+        pasteControl.setContentHuggingPriority(.required, for: .horizontal)
+        pasteControl.setContentCompressionResistancePriority(.required, for: .horizontal)
+        stack.addArrangedSubview(pasteControl)
 
         let draftBtn = makeButton(title: "Draft", systemImage: nil, width: nil)
         draftBtn.addAction(UIAction { [weak self] _ in self?.onDraft?() }, for: .touchUpInside)

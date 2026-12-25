@@ -12,11 +12,12 @@ struct TerminalModeView: View {
     let onClose: () -> Void
 
     @State private var commandInput: String = ""
+    @State private var pendingInsertion: TerminalCommandInsertion?
     @State private var fontSize: CGFloat = 13.5
     @State private var softWrap: Bool = true
     @State private var isRawKeyMode: Bool = false
     @State private var hasAdjustedInitialFont = false
-    @FocusState private var isCommandFocused: Bool
+    @State private var isCommandFocused: Bool = false
 
     private var horizontalPadding: CGFloat {
         sizeClass == .regular ? 18 : 12
@@ -28,13 +29,16 @@ struct TerminalModeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Divider().overlay(Color.white.opacity(0.10))
-            terminalBufferArea
-            Divider().overlay(Color.white.opacity(0.10))
-            specialKeysBar
-            inputBar
+        GeometryReader { outerGeo in
+            VStack(spacing: 0) {
+                topBar
+                Divider().overlay(Color.white.opacity(0.10))
+                terminalBufferArea
+                Divider().overlay(Color.white.opacity(0.10))
+                specialKeysBar
+                inputBar(availableHeight: outerGeo.size.height)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(red: 0.043, green: 0.051, blue: 0.067).ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -270,13 +274,7 @@ struct TerminalModeView: View {
                     controller.sendTerminalKey(UInt32(Character("c").asciiValue!), modifiers: [RFBKeysym.controlLeft])
                 }
                 keyChip("Tab") {
-                    if !commandInput.isEmpty {
-                        // Flush current typed prefix to Mac terminal before Tab autocomplete
-                        let prefix = commandInput
-                        commandInput = ""
-                        controller.sendTerminalRawText(prefix)
-                    }
-                    controller.sendTerminalKey(RFBKeysym.tab)
+                    sendTabCompletion()
                 }
                 keyChip("↑") {
                     controller.sendTerminalKey(RFBKeysym.up)
@@ -299,22 +297,16 @@ struct TerminalModeView: View {
                 keyChip("⌃L") {
                     controller.sendTerminalKey(UInt32(Character("l").asciiValue!), modifiers: [RFBKeysym.controlLeft])
                 }
-                keyChip("Paste") {
-                    if let text = UIPasteboard.general.string, !text.isEmpty {
-                        if isRawKeyMode {
-                            controller.sendTerminalRawText(text)
-                        } else {
-                            commandInput += text
-                        }
+                SecurePasteChip { text in
+                    if isRawKeyMode {
+                        controller.sendTerminalRawText(text)
+                    } else {
+                        pendingInsertion = TerminalCommandInsertion(text: text)
                     }
                 }
                 keyChip(isRawKeyMode ? "Raw: ON" : "Raw Keys", tint: isRawKeyMode ? .green : nil) {
                     isRawKeyMode.toggle()
-                    if !isRawKeyMode {
-                        isCommandFocused = true
-                    } else {
-                        isCommandFocused = false
-                    }
+                    isCommandFocused = !isRawKeyMode
                 }
             }
             .padding(.horizontal, 10)
@@ -338,7 +330,7 @@ struct TerminalModeView: View {
     // MARK: - Direct Inline Command Prompt (or Raw Per-Keystroke Mode)
 
     @ViewBuilder
-    private var inputBar: some View {
+    private func inputBar(availableHeight: CGFloat) -> some View {
         if isRawKeyMode {
             HStack(spacing: 10) {
                 Circle()
@@ -375,51 +367,39 @@ struct TerminalModeView: View {
                 .allowsHitTesting(false)
             )
         } else {
-            HStack(spacing: 8) {
-                Text("$")
-                    .font(.system(size: 16, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.green)
-
-                TextField("Run command…", text: $commandInput)
-                    .font(.system(size: 15, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .tint(.green)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.asciiCapable)
-                    .submitLabel(.send)
-                    .focused($isCommandFocused)
-                    .onSubmit {
-                        submitCurrentCommand()
-                    }
-
-                if !commandInput.isEmpty {
-                    Button {
-                        commandInput = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.45))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button {
+            AdaptiveTerminalCommandInput(
+                text: $commandInput,
+                isFocused: $isCommandFocused,
+                pendingInsertion: $pendingInsertion,
+                availableHeight: availableHeight,
+                isRegularWidth: sizeClass == .regular,
+                onSubmit: {
                     submitCurrentCommand()
-                } label: {
-                    Image(systemName: "return")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 34, height: 32)
-                        .background(Color.green, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                },
+                onTab: {
+                    sendTabCompletion()
+                },
+                onInterrupt: {
+                    controller.sendTerminalKey(UInt32(Character("c").asciiValue!), modifiers: [RFBKeysym.controlLeft])
+                },
+                onHistoryUp: {
+                    controller.sendTerminalKey(RFBKeysym.up)
+                },
+                onHistoryDown: {
+                    controller.sendTerminalKey(RFBKeysym.down)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Run command")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(red: 0.08, green: 0.095, blue: 0.125))
+            )
         }
+    }
+
+    private func sendTabCompletion() {
+        if !commandInput.isEmpty {
+            // Flush current typed prefix to Mac terminal before Tab autocomplete
+            let prefix = commandInput
+            commandInput = ""
+            controller.sendTerminalRawText(prefix)
+        }
+        controller.sendTerminalKey(RFBKeysym.tab)
     }
 
     private func submitCurrentCommand() {
@@ -478,8 +458,28 @@ private final class RawTerminalKeyInputView: UIView, UIKeyInput, UITextInputTrai
     var keyboardType: UIKeyboardType = .asciiCapable
     var keyboardAppearance: UIKeyboardAppearance = .dark
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        pasteConfiguration = ClipboardTextExtractor.makePasteConfiguration()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     override var canBecomeFirstResponder: Bool { true }
     var hasText: Bool { true }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        ClipboardTextExtractor.canExtractText(from: itemProviders)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        ClipboardTextExtractor.loadText(from: itemProviders) { [weak self] text in
+            guard let text, !text.isEmpty else { return }
+            self?.onTextInput?(text)
+        }
+    }
 
     func insertText(_ text: String) {
         onTextInput?(text)

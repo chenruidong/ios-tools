@@ -339,15 +339,24 @@ public final class RFBClient: @unchecked Sendable {
         }
     }
 
-    public func sendKeyEvent(keysym: UInt32, down: Bool) {
-        guard let stream = activeStream() else { return }
+    public static let lockScreenShortcut: (modifiers: [UInt32], keysym: UInt32) = (
+        modifiers: [RFBKeysym.controlLeft, RFBKeysym.commandLeft],
+        keysym: 0x0071 // 'q' -> macOS ⌃⌘Q Lock Screen
+    )
+
+    public static func encodeKeyEvent(keysym: UInt32, down: Bool) -> Data {
         var msg = Data(capacity: 8)
         msg.append(4) // KeyEvent
         msg.append(down ? 1 : 0)
         msg.append(0)
         msg.append(0)
         msg.appendBigEndian(keysym)
-        stream.sendFireAndForget(msg)
+        return msg
+    }
+
+    public func sendKeyEvent(keysym: UInt32, down: Bool) {
+        guard let stream = activeStream() else { return }
+        stream.sendFireAndForget(Self.encodeKeyEvent(keysym: keysym, down: down))
     }
 
     public func sendKeyTap(keysym: UInt32) {
@@ -364,6 +373,44 @@ public final class RFBClient: @unchecked Sendable {
         for mod in modifiers.reversed() {
             sendKeyEvent(keysym: mod, down: false)
         }
+    }
+
+    /// Sends a modifier+key shortcut and awaits socket flush + clean modifier release
+    /// so subsequent `disconnect()` never drops unsent lock packets or leaves modifiers stuck.
+    public func sendKeyComboAndFlush(modifiers: [UInt32], keysym: UInt32) async {
+        guard let stream = activeStream() else { return }
+
+        var modsDown = Data(capacity: modifiers.count * 8)
+        for mod in modifiers {
+            modsDown.append(Self.encodeKeyEvent(keysym: mod, down: true))
+        }
+        if !modsDown.isEmpty {
+            try? await stream.send(modsDown)
+            try? await Task.sleep(nanoseconds: 35_000_000)
+        }
+
+        var keyTap = Data(capacity: 16)
+        keyTap.append(Self.encodeKeyEvent(keysym: keysym, down: true))
+        keyTap.append(Self.encodeKeyEvent(keysym: keysym, down: false))
+        try? await stream.send(keyTap)
+        try? await Task.sleep(nanoseconds: 35_000_000)
+
+        var modsUp = Data(capacity: modifiers.count * 8)
+        for mod in modifiers.reversed() {
+            modsUp.append(Self.encodeKeyEvent(keysym: mod, down: false))
+        }
+        if !modsUp.isEmpty {
+            try? await stream.send(modsUp)
+        }
+        try? await Task.sleep(nanoseconds: 160_000_000)
+    }
+
+    /// Sends macOS's built-in ⌃⌘Q Lock Screen shortcut and awaits flush before disconnect.
+    public func sendLockScreenShortcutAndFlush() async {
+        await sendKeyComboAndFlush(
+            modifiers: Self.lockScreenShortcut.modifiers,
+            keysym: Self.lockScreenShortcut.keysym
+        )
     }
 
     public func sendText(_ text: String, modifiers: [UInt32] = []) {

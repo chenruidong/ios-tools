@@ -244,6 +244,11 @@ final class CompanionHTTPServer {
             return
         }
 
+        if method == "POST" && path == "/v1/screen/lock" {
+            sendCodable(bridge.lockScreen(), fd: fd)
+            return
+        }
+
         if method == "GET" && path.hasPrefix("/v1/icons/") {
             let rawBundle = String(path.dropFirst("/v1/icons/".count))
             let bundleID = rawBundle.removingPercentEncoding ?? rawBundle

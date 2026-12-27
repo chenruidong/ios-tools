@@ -3,20 +3,55 @@ import Foundation
 import UIKit
 
 enum TouchInteractionMode: String, CaseIterable {
+    case scroll
     case pan
     case mouseDrag
 
     var label: String {
         switch self {
+        case .scroll: return "Scroll"
         case .pan: return "Pan"
         case .mouseDrag: return "Drag"
         }
     }
 
+    var menuTitle: String {
+        switch self {
+        case .scroll: return "Scroll Apps"
+        case .pan: return "Pan Desktop"
+        case .mouseDrag: return "Mouse Drag"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .scroll: return "1 finger scrolls inside apps · 2 fingers pan/zoom"
+        case .pan: return "1 finger pans viewport · 2 fingers scroll apps"
+        case .mouseDrag: return "1 finger selects text or drags Mac windows"
+        }
+    }
+
+    var toastSummary: String {
+        switch self {
+        case .scroll: return "1-Finger Scroll (2 fingers pan)"
+        case .pan: return "1-Finger Pan (2 fingers scroll)"
+        case .mouseDrag: return "1-Finger Mouse Drag (2 fingers pan)"
+        }
+    }
+
     var systemImage: String {
         switch self {
+        case .scroll: return "arrow.up.and.down"
         case .pan: return "hand.draw"
         case .mouseDrag: return "cursorarrow.motionlines"
+        }
+    }
+
+    var nextMode: TouchInteractionMode {
+        switch self {
+        case .scroll: return .pan
+        case .pan: return .mouseDrag
+        case .mouseDrag: return .scroll
         }
     }
 }
@@ -28,7 +63,18 @@ final class RemoteSessionController: ObservableObject {
     @Published private(set) var frameSize: CGSize = .zero
     @Published private(set) var frameVersion: UInt64 = 0
     @Published private(set) var remoteClipboard: String?
-    @Published var interactionMode: TouchInteractionMode = .pan
+    @Published var interactionMode: TouchInteractionMode = {
+        if let raw = UserDefaults.standard.string(forKey: "macviewer.touch_interaction_mode.v1"),
+           let saved = TouchInteractionMode(rawValue: raw) {
+            return saved
+        }
+        return .scroll
+    }() {
+        didSet {
+            UserDefaults.standard.set(interactionMode.rawValue, forKey: "macviewer.touch_interaction_mode.v1")
+        }
+    }
+    @Published private(set) var isClosingAndLocking: Bool = false
     @Published var isKeyboardVisible: Bool = false
     @Published var isAutoKeyboardOnTextFieldEnabled: Bool = {
         if UserDefaults.standard.object(forKey: "macviewer.auto_keyboard_on_text.v1") == nil {
@@ -202,6 +248,54 @@ final class RemoteSessionController: ObservableObject {
         isRemoteScreenLocked = false
         isAutoUnlocking = false
         client.disconnect()
+    }
+
+    /// Locks the remote Mac immediately via Companion `POST /v1/screen/lock` when supported,
+    /// falling back to an awaited flushed RFB ⌃⌘Q shortcut so it works even without an updated Companion.
+    @discardableResult
+    func lockMacScreen() async -> Bool {
+        if isDemoMode {
+            isRemoteScreenLocked = true
+            showToast("Locked Mac")
+            return true
+        }
+        if isRemoteScreenLocked {
+            return true
+        }
+
+        if let baseURL = companionBaseURL,
+           companionStatus?.capabilities.supportsScreenLock == true {
+            if await companion.lockScreen(baseURL: baseURL) {
+                isRemoteScreenLocked = true
+                return true
+            }
+        }
+
+        if isRFBConnected {
+            await client.sendLockScreenShortcutAndFlush()
+            isRemoteScreenLocked = true
+            return true
+        }
+
+        return false
+    }
+
+    /// Locks the Mac (when connected & unlocked) and then closes the RFB connection cleanly.
+    func lockMacAndDisconnect() async {
+        guard !isClosingAndLocking else { return }
+        isClosingAndLocking = true
+        isKeyboardVisible = false
+        activeReadTask?.cancel()
+        terminalPollTask?.cancel()
+        autoUnlockTask?.cancel()
+        inputFocusProbeTask?.cancel()
+
+        if isRFBConnected && !isDemoMode && !isRemoteScreenLocked {
+            _ = await lockMacScreen()
+        }
+
+        disconnect()
+        isClosingAndLocking = false
     }
 
     // MARK: - Companion Discovery & Window Catalog

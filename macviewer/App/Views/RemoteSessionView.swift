@@ -5,6 +5,7 @@ private enum FocusSheet: Identifiable {
     case reader
     case composer
     case controls
+    case more
 
     var id: Int {
         switch self {
@@ -12,6 +13,7 @@ private enum FocusSheet: Identifiable {
         case .reader: return 2
         case .composer: return 3
         case .controls: return 4
+        case .more: return 5
         }
     }
 }
@@ -36,6 +38,8 @@ struct RemoteSessionView: View {
     @State private var dismissedLockOverlay = false
     @State private var hasInitiatedSession = false
     @State private var isClosingSession = false
+    @State private var outsideCloseTapPoint: CGPoint?
+    @State private var outsideCloseHideTask: Task<Void, Never>?
     @State private var manualUnlockPassword = ""
     @State private var softwareKeyboardOverlap: CGFloat = 0
     @FocusState private var isUnlockFieldFocused: Bool
@@ -67,6 +71,7 @@ struct RemoteSessionView: View {
 
     private func toggleOrOpenSheet(_ target: FocusSheet, inSideInspector: Bool) {
         controller.isTapToReadArmed = false
+        clearOutsideCloseButton()
         if inSideInspector && activeSheet == target && !isInspectorExpandedToSheet {
             activeSheet = nil
         } else {
@@ -74,31 +79,60 @@ struct RemoteSessionView: View {
         }
     }
 
-    private func disconnectAndClose(fromMenu: Bool = false) {
+    private func showOutsideCloseButton(at point: CGPoint) {
+        outsideCloseHideTask?.cancel()
+        let feedback = UIImpactFeedbackGenerator(style: .light)
+        feedback.impactOccurred()
+        outsideCloseTapPoint = point
+        outsideCloseHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled {
+                outsideCloseTapPoint = nil
+            }
+        }
+    }
+
+    private func clearOutsideCloseButton() {
+        outsideCloseHideTask?.cancel()
+        outsideCloseHideTask = nil
+        if outsideCloseTapPoint != nil {
+            outsideCloseTapPoint = nil
+        }
+    }
+
+    private func disconnectAndClose(lockMac: Bool = true, fromMenu: Bool = false) {
         isClosingSession = true
+        clearOutsideCloseButton()
         activeSheet = nil
         isInspectorExpandedToSheet = false
         isTerminalModePresented = false
-        controller.disconnect()
 
         let performClose = {
             dismiss()
             onClose()
         }
 
-        if fromMenu {
-            // Let UIKit finish tearing down the UIContextMenu / Menu popover before
-            // dismissing the enclosing fullScreenCover so iPadOS does not drop the transition.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+        let finishDismiss = {
+            if fromMenu {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    performClose()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    isClosingSession = false
+                }
+            } else {
                 performClose()
             }
-            // Fallback: if the cover ever stayed mounted, surface the Disconnected card's
-            // direct Close button instead of trapping the user on a frozen frame.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                isClosingSession = false
+        }
+
+        if lockMac && controller.isRFBConnected && !isDemoPreview && !controller.isRemoteScreenLocked {
+            Task { @MainActor in
+                await controller.lockMacAndDisconnect()
+                finishDismiss()
             }
         } else {
-            performClose()
+            controller.disconnect()
+            finishDismiss()
         }
     }
 
@@ -134,7 +168,7 @@ struct RemoteSessionView: View {
 
             HStack(spacing: 0) {
                 desktopWorkspace(
-                    availableWidth: desktopW,
+                    availableSize: CGSize(width: desktopW, height: geo.size.height),
                     canDockSideInspector: canDockSide
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -198,6 +232,13 @@ struct RemoteSessionView: View {
                 } else if initialDemoSheet == "reader" {
                     controller.readCurrentContext()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .reader }
+                } else if initialDemoSheet == "more" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { activeSheet = .more }
+                } else if initialDemoSheet == "outsideClose" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                        issueZoomCommand(.applyMode(.fit))
+                        showOutsideCloseButton(at: CGPoint(x: 195, y: 120))
+                    }
                 }
             } else {
                 controller.connect(host: host, password: password)
@@ -212,13 +253,16 @@ struct RemoteSessionView: View {
             }
         }
         .onDisappear {
-            controller.disconnect()
+            outsideCloseHideTask?.cancel()
+            if !controller.isClosingAndLocking {
+                controller.disconnect()
+            }
         }
     }
 
     private func detents(for sheet: FocusSheet) -> Set<PresentationDetent> {
         switch sheet {
-        case .apps, .controls:
+        case .apps, .controls, .more:
             return [.medium, .large]
         case .reader:
             return [.large]
@@ -241,7 +285,7 @@ struct RemoteSessionView: View {
                 .presentationDragIndicator(.visible)
         } else if #available(iOS 18.0, *) {
             switch sheet {
-            case .composer:
+            case .composer, .more:
                 content
                     .presentationSizing(.form)
                     .presentationDragIndicator(.visible)
@@ -258,9 +302,10 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private func desktopWorkspace(
-        availableWidth: CGFloat,
+        availableSize: CGSize,
         canDockSideInspector: Bool
     ) -> some View {
+        let availableWidth = availableSize.width
         ZStack {
             Color(red: 0.04, green: 0.05, blue: 0.07)
                 .ignoresSafeArea()
@@ -277,9 +322,14 @@ struct RemoteSessionView: View {
                 zoomCommand: zoomCommand,
                 zoomCommandToken: zoomCommandToken,
                 onTap: { pt, count in
+                    clearOutsideCloseButton()
                     controller.tap(at: pt, count: count)
                 },
+                onTapOutsideScreen: { viewPoint in
+                    showOutsideCloseButton(at: viewPoint)
+                },
                 onTapToRead: { pt in
+                    clearOutsideCloseButton()
                     controller.readAtFramebufferPoint(pt)
                     activeSheet = .reader
                 },
@@ -334,6 +384,40 @@ struct RemoteSessionView: View {
                 }
             )
             .ignoresSafeArea()
+
+            // Floating Close Connection button revealed by tapping black space outside the Mac screen
+            if let tapPt = outsideCloseTapPoint, !isClosingSession {
+                let btnSize = CGSize(width: 158, height: 44)
+                let center = OutsideCloseOverlayMath.clampedCenter(
+                    tapPoint: tapPt,
+                    viewportSize: availableSize,
+                    buttonSize: btnSize,
+                    topSafeMargin: 54,
+                    bottomChromeInset: currentBottomChromeInset
+                )
+                Button {
+                    disconnectAndClose(lockMac: true, fromMenu: false)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                        Text("Close & Lock")
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "lock.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: btnSize.height)
+                    .background(Color.red.opacity(0.90), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.55), radius: 14, y: 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close connection and lock Mac")
+                .position(x: center.x, y: center.y)
+            }
 
             // On-demand floating touch-sized control pills directly over the front Mac window
             if controller.isFloatingControlsVisible && !isSoftwareKeyboardCoveringBottom && !controller.isRemoteScreenLocked {
@@ -489,6 +573,79 @@ struct RemoteSessionView: View {
                     isInspectorExpandedToSheet = false
                 }
             )
+
+        case .more:
+            MoreActionsSheet(
+                controller: controller,
+                hostName: host.name,
+                isCompactPhone: isCompactPhone,
+                isSidePanel: isSidePanel,
+                canToggleDockMode: canToggleDockMode,
+                isPadControlRailVisible: isPadControlRailVisible,
+                onToggleDockMode: toggleDockAction,
+                onTogglePadControlRail: {
+                    isPadControlRailVisible.toggle()
+                },
+                onOpenKeyboard: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
+                    controller.isTapToReadArmed = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        controller.isKeyboardVisible.toggle()
+                    }
+                },
+                onOpenComposer: {
+                    activeSheet = .composer
+                },
+                onOpenControls: {
+                    activeSheet = .controls
+                },
+                onOpenReader: {
+                    controller.isTapToReadArmed = false
+                    controller.readCurrentContext()
+                    activeSheet = .reader
+                },
+                onPreviousWindow: {
+                    if !isSidePanel {
+                        activeSheet = nil
+                        isInspectorExpandedToSheet = false
+                    }
+                    controller.switchToPreviousWindow { rect in
+                        issueZoomCommand(.frameRect(rect))
+                    }
+                },
+                onIssueZoomCommand: { cmd in
+                    issueZoomCommand(cmd)
+                },
+                onUnlockSavedPassword: {
+                    if !isSidePanel {
+                        activeSheet = nil
+                        isInspectorExpandedToSheet = false
+                    }
+                    dismissedLockOverlay = false
+                    controller.unlockWithSavedPassword()
+                },
+                onLockMacNow: {
+                    if !isSidePanel {
+                        activeSheet = nil
+                        isInspectorExpandedToSheet = false
+                    }
+                    Task { @MainActor in
+                        _ = await controller.lockMacScreen()
+                        controller.showToast("Locked \(host.name)")
+                    }
+                },
+                onCloseAndLock: {
+                    disconnectAndClose(lockMac: true, fromMenu: true)
+                },
+                onDisconnectOnly: {
+                    disconnectAndClose(lockMac: false, fromMenu: true)
+                },
+                onDismiss: {
+                    activeSheet = nil
+                    isInspectorExpandedToSheet = false
+                }
+            )
         }
     }
 
@@ -542,6 +699,30 @@ struct RemoteSessionView: View {
         let controls = controller.railWindowControls
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                // Quick 1-tap Touch Mode pill (Scroll Apps / Pan / Drag)
+                Button {
+                    controller.interactionMode = controller.interactionMode.nextMode
+                    controller.showToast(controller.interactionMode.toastSummary)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: controller.interactionMode.systemImage)
+                            .font(.system(size: 11, weight: .bold))
+                        Text(controller.interactionMode.label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(touchModePillForeground)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(touchModePillBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(touchModePillBorder, lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Touch mode: \(controller.interactionMode.menuTitle)")
+
                 ForEach(controls) { control in
                     Button {
                         controller.performControlAction(control)
@@ -716,97 +897,11 @@ struct RemoteSessionView: View {
                 }
             }
 
-            // 5. Type / Desktop / Zoom / Mode Tools
-            Menu {
-                Button {
-                    controller.isTapToReadArmed = false
-                    controller.isKeyboardVisible.toggle()
-                } label: {
-                    Label(controller.isKeyboardVisible ? "Hide Keyboard" : "Keyboard (Type)", systemImage: "keyboard")
-                }
-                Button {
-                    controller.isTapToReadArmed = false
-                    activeSheet = .composer
-                } label: {
-                    Label("Draft & Send Text…", systemImage: "text.bubble")
-                }
-                Button {
-                    controller.isTapToReadArmed = false
-                    activeSheet = .controls
-                } label: {
-                    Label("All Window Controls…", systemImage: "slider.horizontal.3")
-                }
-                Button {
-                    controller.isAutoKeyboardOnTextFieldEnabled.toggle()
-                } label: {
-                    Label(
-                        "Auto-Keyboard on Text Fields",
-                        systemImage: controller.isAutoKeyboardOnTextFieldEnabled ? "checkmark" : "keyboard"
-                    )
-                }
-                Divider()
-                if controller.hasSavedSessionPassword {
-                    Button {
-                        dismissedLockOverlay = false
-                        controller.unlockWithSavedPassword()
-                    } label: {
-                        Label("Unlock Mac (Saved Password)", systemImage: "lock.open")
-                    }
-                    Divider()
-                }
-                if let win = controller.focusedWindow, let rect = controller.framebufferRect(for: win) {
-                    Button {
-                        issueZoomCommand(.frameRect(rect))
-                    } label: {
-                        Label("Frame \(win.appName)", systemImage: "macwindow")
-                    }
-                }
-                Button {
-                    issueZoomCommand(.applyMode(.fit))
-                } label: {
-                    Label("Fit Whole Desktop", systemImage: "viewfinder")
-                }
-                Divider()
-                Button {
-                    controller.interactionMode = controller.interactionMode == .pan ? .mouseDrag : .pan
-                } label: {
-                    Label(
-                        controller.interactionMode == .pan ? "Switch to Mouse Drag" : "Switch to Pan",
-                        systemImage: controller.interactionMode == .pan ? "cursorarrow.motionlines" : "hand.draw"
-                    )
-                }
-                Divider()
-                ForEach(DisplayScaleMode.allCases, id: \.self) { mode in
-                    Button {
-                        controller.displayScaleMode = mode
-                        issueZoomCommand(.applyMode(mode))
-                    } label: {
-                        Label(mode.title, systemImage: controller.displayScaleMode == mode ? "checkmark" : mode.systemImage)
-                    }
-                }
-                Divider()
-                Button {
-                    controller.requestRefresh()
-                } label: {
-                    Label("Refresh Screen", systemImage: "arrow.clockwise")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    disconnectAndClose(fromMenu: true)
-                } label: {
-                    Label("Disconnect", systemImage: "xmark.circle")
-                }
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("More")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            // 5. Scrollable More Tools & Close/Lock Sheet
+            dockButton(title: "More", systemImage: "ellipsis.circle", active: activeSheet == .more) {
+                controller.isTapToReadArmed = false
+                clearOutsideCloseButton()
+                activeSheet = .more
             }
         }
         .padding(.horizontal, 8)
@@ -1197,15 +1292,16 @@ struct RemoteSessionView: View {
                 toggleOrOpenSheet(.composer, inSideInspector: canDockSideInspector)
             }
 
-            // 7. Pan vs Mouse Drag Mode
+            // 7. 1-Finger Touch Mode (Scroll Apps / Pan / Mouse Drag)
             padDockButton(
                 title: showSecondaryLabels ? controller.interactionMode.label : nil,
                 systemImage: controller.interactionMode.systemImage,
-                active: controller.interactionMode == .mouseDrag,
-                tint: .orange,
-                accessibilityLabel: controller.interactionMode == .pan ? "Switch to Mouse Drag" : "Switch to Pan"
+                active: controller.interactionMode != .pan,
+                tint: controller.interactionMode == .mouseDrag ? .orange : .teal,
+                accessibilityLabel: "Touch mode: \(controller.interactionMode.menuTitle)"
             ) {
-                controller.interactionMode = controller.interactionMode == .pan ? .mouseDrag : .pan
+                controller.interactionMode = controller.interactionMode.nextMode
+                controller.showToast(controller.interactionMode.toastSummary)
             }
 
             // 8. Zoom & Framing Menu
@@ -1251,81 +1347,17 @@ struct RemoteSessionView: View {
             .accessibilityLabel("Zoom options (\(controller.currentZoomPercent) percent)")
         }
 
-        // Keep More (with Disconnect) and Collapse pinned outside ViewThatFits so SwiftUI
-        // never duplicates or re-measures the More Menu on every RFB frame update.
+        // Keep More (scrollable sheet with Close & Lock Mac) and Collapse pinned outside ViewThatFits
         let pinnedTrailingControls = HStack(spacing: 6) {
-            // 9. More Tools & Safe Disconnect
-            Menu {
-                Button {
-                    toggleOrOpenSheet(.controls, inSideInspector: canDockSideInspector)
-                } label: {
-                    Label("All Window Controls…", systemImage: "slider.horizontal.3")
-                }
-                Button {
-                    toggleOrOpenSheet(.composer, inSideInspector: canDockSideInspector)
-                } label: {
-                    Label("Draft & Send Text…", systemImage: "text.bubble")
-                }
-                if focusedIsTerminal && !showDualReadAndTerminal {
-                    Button {
-                        controller.isTapToReadArmed = false
-                        controller.readCurrentContext()
-                        activeSheet = .reader
-                    } label: {
-                        Label("Read Active Window", systemImage: "doc.plaintext")
-                    }
-                }
-                Button {
-                    controller.switchToPreviousWindow { rect in
-                        issueZoomCommand(.frameRect(rect))
-                    }
-                } label: {
-                    Label("Previous Window", systemImage: "arrow.uturn.backward")
-                }
-                Divider()
-                Button {
-                    isPadControlRailVisible.toggle()
-                } label: {
-                    Label(
-                        isPadControlRailVisible ? "Hide Window Control Rail" : "Show Window Control Rail",
-                        systemImage: isPadControlRailVisible ? "rectangle.bottomhalf.inset.filled" : "rectangle.split.1x2"
-                    )
-                }
-                Button {
-                    controller.isAutoKeyboardOnTextFieldEnabled.toggle()
-                } label: {
-                    Label(
-                        "Auto-Keyboard on Text Fields",
-                        systemImage: controller.isAutoKeyboardOnTextFieldEnabled ? "checkmark" : "keyboard"
-                    )
-                }
-                if controller.hasSavedSessionPassword {
-                    Button {
-                        dismissedLockOverlay = false
-                        controller.unlockWithSavedPassword()
-                    } label: {
-                        Label("Unlock Mac (Saved Password)", systemImage: "lock.open")
-                    }
-                }
-                Button {
-                    controller.requestRefresh()
-                } label: {
-                    Label("Refresh Screen", systemImage: "arrow.clockwise")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    disconnectAndClose(fromMenu: true)
-                } label: {
-                    Label("Disconnect", systemImage: "xmark.circle")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.11), in: Circle())
+            // 9. More Tools & Close/Lock Sheet
+            padDockButton(
+                title: nil,
+                systemImage: "ellipsis.circle",
+                active: activeSheet == .more,
+                accessibilityLabel: "More actions"
+            ) {
+                toggleOrOpenSheet(.more, inSideInspector: canDockSideInspector)
             }
-            .accessibilityLabel("More actions")
 
             // 10. Collapse HUD for full unobstructed desktop
             Button {
@@ -1608,6 +1640,30 @@ struct RemoteSessionView: View {
 
         case .connected:
             EmptyView()
+        }
+    }
+
+    private var touchModePillForeground: Color {
+        switch controller.interactionMode {
+        case .scroll: return Color(red: 0.62, green: 0.94, blue: 0.98)
+        case .pan: return .white
+        case .mouseDrag: return Color(red: 1.0, green: 0.84, blue: 0.56)
+        }
+    }
+
+    private var touchModePillBackground: Color {
+        switch controller.interactionMode {
+        case .scroll: return Color.teal.opacity(0.28)
+        case .pan: return .white.opacity(0.13)
+        case .mouseDrag: return Color.orange.opacity(0.26)
+        }
+    }
+
+    private var touchModePillBorder: Color {
+        switch controller.interactionMode {
+        case .scroll: return Color.teal.opacity(0.55)
+        case .pan: return .white.opacity(0.16)
+        case .mouseDrag: return Color.orange.opacity(0.50)
         }
     }
 

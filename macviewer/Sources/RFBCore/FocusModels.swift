@@ -9,19 +9,22 @@ public struct CompanionCapabilities: Codable, Equatable, Sendable {
     public let supportsTextExtraction: Bool
     public let supportsPTY: Bool
     public let supportsWindowControls: Bool
+    public let supportsScreenLock: Bool
 
     public init(
         accessibilityTrusted: Bool,
         supportsWindowFocus: Bool,
         supportsTextExtraction: Bool,
         supportsPTY: Bool = false,
-        supportsWindowControls: Bool = false
+        supportsWindowControls: Bool = false,
+        supportsScreenLock: Bool = false
     ) {
         self.accessibilityTrusted = accessibilityTrusted
         self.supportsWindowFocus = supportsWindowFocus
         self.supportsTextExtraction = supportsTextExtraction
         self.supportsPTY = supportsPTY
         self.supportsWindowControls = supportsWindowControls
+        self.supportsScreenLock = supportsScreenLock
     }
 
     public init(from decoder: Decoder) throws {
@@ -31,6 +34,17 @@ public struct CompanionCapabilities: Codable, Equatable, Sendable {
         supportsTextExtraction = try c.decode(Bool.self, forKey: .supportsTextExtraction)
         supportsPTY = try c.decodeIfPresent(Bool.self, forKey: .supportsPTY) ?? false
         supportsWindowControls = try c.decodeIfPresent(Bool.self, forKey: .supportsWindowControls) ?? false
+        supportsScreenLock = try c.decodeIfPresent(Bool.self, forKey: .supportsScreenLock) ?? false
+    }
+}
+
+public struct ScreenLockResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let error: String?
+
+    public init(ok: Bool, error: String? = nil) {
+        self.ok = ok
+        self.error = error
     }
 }
 

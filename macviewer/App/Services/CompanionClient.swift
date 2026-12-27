@@ -175,6 +175,23 @@ final class CompanionClient {
         await post(url: baseURL.appendingPathComponent("v1/windows/\(id)/close"), as: WindowControlActionResponse.self)
     }
 
+    func lockScreen(baseURL: URL) async -> Bool {
+        let url = baseURL.appendingPathComponent("v1/screen/lock")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.4
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return false
+            }
+            let decoded = try decoder.decode(ScreenLockResponse.self, from: data)
+            return decoded.ok
+        } catch {
+            return false
+        }
+    }
+
     func inspectInputFocus(baseURL: URL, desktopPoint: CGPoint?) async -> InputFocusResponse? {
         var comps = URLComponents(url: baseURL.appendingPathComponent("v1/input-focus"), resolvingAgainstBaseURL: false)
         if let pt = desktopPoint {

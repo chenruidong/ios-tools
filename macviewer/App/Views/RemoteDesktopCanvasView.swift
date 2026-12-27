@@ -21,6 +21,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     let zoomCommandToken: Int
 
     let onTap: (CGPoint, Int) -> Void
+    let onTapOutsideScreen: (CGPoint) -> Void
     let onTapToRead: (CGPoint) -> Void
     let onRightClick: (CGPoint) -> Void
     let onDragBegan: (CGPoint) -> Void
@@ -39,6 +40,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     func makeUIView(context: Context) -> RemoteDesktopContainerView {
         let view = RemoteDesktopContainerView()
         view.onTap = onTap
+        view.onTapOutsideScreen = onTapOutsideScreen
         view.onTapToRead = onTapToRead
         view.onRightClick = onRightClick
         view.onDragBegan = onDragBegan
@@ -69,6 +71,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
 
     func updateUIView(_ uiView: RemoteDesktopContainerView, context: Context) {
         uiView.onTap = onTap
+        uiView.onTapOutsideScreen = onTapOutsideScreen
         uiView.onTapToRead = onTapToRead
         uiView.onRightClick = onRightClick
         uiView.onDragBegan = onDragBegan
@@ -130,6 +133,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
 
 final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var onTap: ((CGPoint, Int) -> Void)?
+    var onTapOutsideScreen: ((CGPoint) -> Void)?
     var onTapToRead: ((CGPoint) -> Void)?
     var onRightClick: ((CGPoint) -> Void)?
     var onDragBegan: ((CGPoint) -> Void)?
@@ -157,6 +161,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     private var lastFrameVersion: UInt64 = 0
     private var hasInitializedZoom = false
     private var currentMode: TouchInteractionMode = .pan
+    private var hasAppliedInitialInteractionMode = false
     private var keyboardBottomInset: CGFloat = 0
     private var desiredKeyboardVisible: Bool = false
     private var keyboardTransitionWorkItem: DispatchWorkItem?
@@ -202,6 +207,15 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         return gr
     }()
 
+    private lazy var oneFingerScrollRecognizer: UIPanGestureRecognizer = {
+        let gr = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerScroll(_:)))
+        gr.minimumNumberOfTouches = 1
+        gr.maximumNumberOfTouches = 1
+        gr.isEnabled = false
+        gr.delegate = self
+        return gr
+    }()
+
     private lazy var mouseDragRecognizer: UIPanGestureRecognizer = {
         let gr = UIPanGestureRecognizer(target: self, action: #selector(handleMouseDrag(_:)))
         gr.minimumNumberOfTouches = 1
@@ -219,8 +233,15 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         return gr
     }()
 
-    private var scrollAccumulatorY: CGFloat = 0
-    private var scrollAccumulatorX: CGFloat = 0
+    private var oneFingerScrollAccumulator = TouchScrollStepAccumulator(verticalThreshold: 14, horizontalThreshold: 18)
+    private var twoFingerScrollAccumulator = TouchScrollStepAccumulator(verticalThreshold: 18, horizontalThreshold: 18)
+    private var activeOneFingerScrollAnchor: CGPoint?
+    private var activeTwoFingerScrollAnchor: CGPoint?
+
+    var isOneFingerScrollEnabledForTesting: Bool { oneFingerScrollRecognizer.isEnabled }
+    var isTwoFingerScrollEnabledForTesting: Bool { twoFingerScrollRecognizer.isEnabled }
+    var isMouseDragEnabledForTesting: Bool { mouseDragRecognizer.isEnabled }
+    var scrollViewPanMinTouchesForTesting: Int { scrollView.panGestureRecognizer.minimumNumberOfTouches }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -309,6 +330,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         scrollView.addGestureRecognizer(twoFingerTapRecognizer)
         scrollView.addGestureRecognizer(twoFingerDoubleTapRecognizer)
         scrollView.addGestureRecognizer(longPressRecognizer)
+        scrollView.addGestureRecognizer(oneFingerScrollRecognizer)
         scrollView.addGestureRecognizer(mouseDragRecognizer)
         scrollView.addGestureRecognizer(twoFingerScrollRecognizer)
         twoFingerTapRecognizer.require(toFail: twoFingerDoubleTapRecognizer)
@@ -363,14 +385,30 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     }
 
     func setInteractionMode(_ mode: TouchInteractionMode) {
-        guard mode != currentMode else { return }
+        guard mode != currentMode || !hasAppliedInitialInteractionMode else { return }
+        hasAppliedInitialInteractionMode = true
         currentMode = mode
         switch mode {
+        case .scroll:
+            scrollView.isScrollEnabled = true
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+            scrollView.panGestureRecognizer.maximumNumberOfTouches = 2
+            oneFingerScrollRecognizer.isEnabled = true
+            twoFingerScrollRecognizer.isEnabled = false
+            mouseDragRecognizer.isEnabled = false
         case .pan:
             scrollView.isScrollEnabled = true
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+            scrollView.panGestureRecognizer.maximumNumberOfTouches = Int.max
+            oneFingerScrollRecognizer.isEnabled = false
+            twoFingerScrollRecognizer.isEnabled = true
             mouseDragRecognizer.isEnabled = false
         case .mouseDrag:
-            scrollView.isScrollEnabled = false
+            scrollView.isScrollEnabled = true
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+            scrollView.panGestureRecognizer.maximumNumberOfTouches = 2
+            oneFingerScrollRecognizer.isEnabled = false
+            twoFingerScrollRecognizer.isEnabled = false
             mouseDragRecognizer.isEnabled = true
         }
     }
@@ -671,8 +709,13 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     // MARK: - Gesture Actions
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
-        guard let pt = remotePoint(for: gr) else { return }
         let viewPt = gr.location(in: self)
+        let local = gr.location(in: screenView)
+        if OutsideCloseOverlayMath.isOutsideRemoteScreen(localPoint: local, remoteSize: remoteSize) {
+            onTapOutsideScreen?(viewPt)
+            return
+        }
+        guard let pt = remotePoint(for: gr) else { return }
         lastTappedRemotePoint = pt
 
         if isTapToReadArmed {
@@ -752,39 +795,55 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         }
     }
 
-    @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
-        guard let pt = remotePoint(for: gr) else { return }
+    @objc private func handleOneFingerScroll(_ gr: UIPanGestureRecognizer) {
         switch gr.state {
         case .began:
-            scrollAccumulatorY = 0
-            scrollAccumulatorX = 0
+            oneFingerScrollAccumulator.reset()
+            activeOneFingerScrollAnchor = remotePoint(for: gr)
         case .changed:
+            guard let pt = remotePoint(for: gr) ?? activeOneFingerScrollAnchor else { return }
             let translation = gr.translation(in: self)
             gr.setTranslation(.zero, in: self)
-            scrollAccumulatorY += translation.y
-            scrollAccumulatorX += translation.x
-
-            let threshold: CGFloat = 18
-            var vSteps = 0
-            var hSteps = 0
-            while abs(scrollAccumulatorY) >= threshold {
-                vSteps += scrollAccumulatorY > 0 ? 1 : -1
-                scrollAccumulatorY += scrollAccumulatorY > 0 ? -threshold : threshold
-            }
-            while abs(scrollAccumulatorX) >= threshold {
-                hSteps += scrollAccumulatorX > 0 ? 1 : -1
-                scrollAccumulatorX += scrollAccumulatorX > 0 ? -threshold : threshold
-            }
-            if vSteps != 0 || hSteps != 0 {
-                onScroll?(pt, vSteps, hSteps)
+            let steps = oneFingerScrollAccumulator.consume(dx: translation.x, dy: translation.y)
+            if steps.verticalSteps != 0 || steps.horizontalSteps != 0 {
+                onScroll?(pt, steps.verticalSteps, steps.horizontalSteps)
             }
         default:
-            scrollAccumulatorY = 0
-            scrollAccumulatorX = 0
+            oneFingerScrollAccumulator.reset()
+            activeOneFingerScrollAnchor = nil
+        }
+    }
+
+    @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
+        switch gr.state {
+        case .began:
+            twoFingerScrollAccumulator.reset()
+            activeTwoFingerScrollAnchor = remotePoint(for: gr)
+        case .changed:
+            guard let pt = remotePoint(for: gr) ?? activeTwoFingerScrollAnchor else { return }
+            let translation = gr.translation(in: self)
+            gr.setTranslation(.zero, in: self)
+            let steps = twoFingerScrollAccumulator.consume(dx: translation.x, dy: translation.y)
+            if steps.verticalSteps != 0 || steps.horizontalSteps != 0 {
+                onScroll?(pt, steps.verticalSteps, steps.horizontalSteps)
+            }
+        default:
+            twoFingerScrollAccumulator.reset()
+            activeTwoFingerScrollAnchor = nil
         }
     }
 
     // MARK: - UIGestureRecognizerDelegate
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer == oneFingerScrollRecognizer {
+            return currentMode == .scroll && remotePoint(for: gestureRecognizer) != nil
+        }
+        if gestureRecognizer == mouseDragRecognizer {
+            return currentMode == .mouseDrag && remotePoint(for: gestureRecognizer) != nil
+        }
+        return true
+    }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer == twoFingerScrollRecognizer && otherGestureRecognizer == scrollView.pinchGestureRecognizer {

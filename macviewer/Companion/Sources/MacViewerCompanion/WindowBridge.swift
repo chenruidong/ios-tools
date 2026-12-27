@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import RFBCore
 
@@ -28,11 +29,31 @@ final class MacWindowBridge {
         return false
     }
 
+    /// Locks the macOS console screen immediately without putting the Mac to sleep
+    /// (preserves Tailscale, SSH, and background jobs).
+    func lockScreen() -> ScreenLockResponse {
+        if isScreenLocked() {
+            return ScreenLockResponse(ok: true)
+        }
+        let path = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
+        guard let handle = dlopen(path, RTLD_LAZY) else {
+            return ScreenLockResponse(ok: false, error: "login_framework_unavailable")
+        }
+        defer { dlclose(handle) }
+        guard let sym = dlsym(handle, "SACLockScreenImmediate") else {
+            return ScreenLockResponse(ok: false, error: "lock_symbol_unavailable")
+        }
+        typealias LockFn = @convention(c) () -> Void
+        let lockFn = unsafeBitCast(sym, to: LockFn.self)
+        lockFn()
+        return ScreenLockResponse(ok: true)
+    }
+
     func status() -> CompanionStatus {
         let trusted = AXIsProcessTrusted()
         return CompanionStatus(
             ok: true,
-            version: "1.6.0",
+            version: "1.7.0",
             sessionID: sessionID,
             hostName: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
             screenLocked: isScreenLocked(),
@@ -41,7 +62,8 @@ final class MacWindowBridge {
                 supportsWindowFocus: trusted,
                 supportsTextExtraction: trusted,
                 supportsPTY: true,
-                supportsWindowControls: trusted
+                supportsWindowControls: trusted,
+                supportsScreenLock: true
             )
         )
     }

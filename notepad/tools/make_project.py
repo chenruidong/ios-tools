@@ -188,8 +188,8 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad"; '
                 "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
-                "CURRENT_PROJECT_VERSION = 6; "
-                "MARKETING_VERSION = 1.5.0; "
+                "CURRENT_PROJECT_VERSION = 7; "
+                "MARKETING_VERSION = 1.5.1; "
                 "CODE_SIGN_STYLE = Automatic; "
             )
         elif scope == "controls":
@@ -200,8 +200,8 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
                 "GENERATE_INFOPLIST_FILE = YES; "
                 "INFOPLIST_FILE = Controls/Info.plist; "
                 'INFOPLIST_KEY_CFBundleDisplayName = "Notepad Controls"; '
-                "CURRENT_PROJECT_VERSION = 6; "
-                "MARKETING_VERSION = 1.5.0; "
+                "CURRENT_PROJECT_VERSION = 7; "
+                "MARKETING_VERSION = 1.5.1; "
                 "SKIP_INSTALL = YES; "
                 "APPLICATION_EXTENSION_API_ONLY = YES; "
                 'LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); '
@@ -229,8 +229,8 @@ for scope in ["project", "app", "controls", "tests", "mac-app", "mac-tests"]:
                 "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; "
                 "COMBINE_HIDPI_IMAGES = YES; "
                 "ENABLE_HARDENED_RUNTIME = YES; "
-                "CURRENT_PROJECT_VERSION = 6; "
-                "MARKETING_VERSION = 1.5.0; "
+                "CURRENT_PROJECT_VERSION = 7; "
+                "MARKETING_VERSION = 1.5.1; "
                 "CODE_SIGN_STYLE = Automatic; "
             )
         elif scope == "mac-tests":

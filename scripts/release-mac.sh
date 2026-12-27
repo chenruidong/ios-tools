@@ -146,7 +146,35 @@ cp "$PROVISION_PROFILE" "$APP/Contents/embedded.provisionprofile"
 
 ENT_TEMPLATE="$TOOL_DIR/MacApp/NotepadMacRelease.entitlements"
 ENT_OUT="$WORK/release.entitlements"
-sed "s|\$(NOTEPAD_CLOUDKIT_CONTAINER)|${CLOUDKIT_CONTAINER}|g" "$ENT_TEMPLATE" > "$ENT_OUT"
+PROVISION_PROFILE="$PROVISION_PROFILE" ENT_TEMPLATE="$ENT_TEMPLATE" ENT_OUT="$ENT_OUT" \
+BUNDLE="$BUNDLE" CLOUDKIT_CONTAINER="$CLOUDKIT_CONTAINER" python3 - <<'PY'
+import os, pathlib, plistlib, subprocess, sys
+
+profile_path = os.environ["PROVISION_PROFILE"]
+template_path = os.environ["ENT_TEMPLATE"]
+out_path = os.environ["ENT_OUT"]
+bundle = os.environ["BUNDLE"]
+container = os.environ["CLOUDKIT_CONTAINER"]
+
+profile_xml = subprocess.check_output(["security", "cms", "-D", "-i", profile_path], stderr=subprocess.DEVNULL)
+profile = plistlib.loads(profile_xml)
+prof_ent = profile.get("Entitlements", {})
+app_id = prof_ent.get("com.apple.application-identifier")
+team_id = prof_ent.get("com.apple.developer.team-identifier")
+
+if not app_id or not team_id:
+    sys.exit("Provisioning profile is missing com.apple.application-identifier or com.apple.developer.team-identifier")
+if app_id != f"{team_id}.{bundle}":
+    sys.exit(f"Provisioning profile application-identifier mismatch: expected {team_id}.{bundle}, got {app_id}")
+
+raw_template = pathlib.Path(template_path).read_text().replace("$(NOTEPAD_CLOUDKIT_CONTAINER)", container)
+ent = plistlib.loads(raw_template.encode("utf-8"))
+ent["com.apple.application-identifier"] = app_id
+ent["com.apple.developer.team-identifier"] = team_id
+
+with open(out_path, "wb") as f:
+    plistlib.dump(ent, f, fmt=plistlib.FMT_XML, sort_keys=True)
+PY
 
 codesign --force --options runtime --timestamp \
   --entitlements "$ENT_OUT" \
@@ -156,6 +184,30 @@ codesign --force --options runtime --timestamp \
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign --display --verbose=4 "$APP" > "$WORK/app-codesign.txt" 2>&1
 codesign --display --entitlements - --xml "$APP" > "$WORK/app-entitlements.xml" 2>/dev/null
+
+# Verify CloudKit-critical entitlements (including application-identifier & team-identifier) are sealed in the signature.
+ENT_SIGNED="$WORK/app-entitlements.xml" ENT_EXPECTED="$ENT_OUT" CLOUDKIT_CONTAINER="$CLOUDKIT_CONTAINER" python3 - <<'PY'
+import os, pathlib, plistlib, sys
+
+signed = plistlib.loads(pathlib.Path(os.environ["ENT_SIGNED"]).read_bytes())
+expected = plistlib.loads(pathlib.Path(os.environ["ENT_EXPECTED"]).read_bytes())
+container = os.environ["CLOUDKIT_CONTAINER"]
+
+for key in (
+    "com.apple.application-identifier",
+    "com.apple.developer.team-identifier",
+    "com.apple.developer.aps-environment",
+    "com.apple.developer.icloud-container-environment",
+):
+    if signed.get(key) != expected.get(key):
+        sys.exit(f"Signed entitlement mismatch for {key}: expected {expected.get(key)!r}, got {signed.get(key)!r}")
+
+if container not in (signed.get("com.apple.developer.icloud-container-identifiers") or []):
+    sys.exit(f"Signed entitlements missing CloudKit container {container!r}")
+if "CloudKit" not in (signed.get("com.apple.developer.icloud-services") or []):
+    sys.exit("Signed entitlements missing CloudKit service")
+print("  verified signed entitlements:", signed["com.apple.application-identifier"], "env=", signed["com.apple.developer.icloud-container-environment"])
+PY
 
 notarize_and_verify() {
   local input="$1"

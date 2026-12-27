@@ -74,6 +74,17 @@ final class RemoteSessionController: ObservableObject {
             UserDefaults.standard.set(interactionMode.rawValue, forKey: "macviewer.touch_interaction_mode.v1")
         }
     }
+    @Published var scrollSpeedPreset: ScrollSpeedPreset = {
+        let saved = UserDefaults.standard.double(forKey: "macviewer.scroll_speed_preset.v1")
+        if let preset = ScrollSpeedPreset(rawValue: saved) {
+            return preset
+        }
+        return .matchScreen
+    }() {
+        didSet {
+            UserDefaults.standard.set(scrollSpeedPreset.rawValue, forKey: "macviewer.scroll_speed_preset.v1")
+        }
+    }
     @Published private(set) var isClosingAndLocking: Bool = false
     @Published var isKeyboardVisible: Bool = false
     @Published var isAutoKeyboardOnTextFieldEnabled: Bool = {
@@ -171,6 +182,13 @@ final class RemoteSessionController: ObservableObject {
 
     var windows: [RemoteWindowInfo] {
         desktopSnapshot?.windows ?? []
+    }
+
+    var remoteBackingScale: CGFloat {
+        DesktopCoordinateMap.framebufferBackingScale(
+            displays: desktopSnapshot?.displays ?? [],
+            framebufferSize: frameSize
+        )
     }
 
     init() {

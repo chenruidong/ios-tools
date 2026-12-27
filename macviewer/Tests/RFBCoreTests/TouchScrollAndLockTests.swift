@@ -7,29 +7,91 @@ import UIKit
 @testable import RFBCore
 
 final class TouchScrollAndLockTests: XCTestCase {
-    func testTouchScrollAccumulatorEmitsNaturalVerticalStepsAndSuppressesHorizontalJitter() {
-        var acc = TouchScrollStepAccumulator(verticalThreshold: 14, horizontalThreshold: 18, axisDominanceRatio: 2.2)
+    func testTouchScrollAccumulatorScalesWithZoomAndBackingScaleToMatchScreenMM() {
+        var acc = TouchScrollStepAccumulator(
+            macPointsPerVerticalStep: 6.0,
+            macPointsPerHorizontalStep: 8.0,
+            axisDominanceRatio: 2.2
+        )
 
-        // Finger drags down by 30pt with 4pt accidental horizontal wobble -> 2 natural scroll steps down, 0 horizontal
-        let s1 = acc.consume(dx: 4, dy: 30)
-        XCTAssertEqual(s1.verticalSteps, 2)
+        // At zoomScale = 0.5, Retina 2x -> effectiveScale = 1.0 (1 iOS pt = 1 macOS pt).
+        // Dragging 60 iOS pt down with 4pt horizontal jitter -> 10 natural vertical steps, 0 horizontal.
+        let s1 = acc.consumeViewDelta(dx: 4, dy: 60, zoomScale: 0.5, remoteBackingScale: 2.0, speedMultiplier: 1.0)
+        XCTAssertEqual(s1.verticalSteps, 10)
         XCTAssertEqual(s1.horizontalSteps, 0)
 
-        // Remainder (2pt) + 12pt more -> 1 more vertical step
-        let s2 = acc.consume(dx: -3, dy: 12)
-        XCTAssertEqual(s2.verticalSteps, 1)
-        XCTAssertEqual(s2.horizontalSteps, 0)
+        // Zoomed out 2x further (zoomScale = 0.25, Retina 2x -> effectiveScale = 0.5):
+        // Same 60 iOS pt finger motion covers 120 macOS pt on screen -> 20 vertical steps (2x gain, 1:1 mm!).
+        acc.reset()
+        let s2 = acc.consumeViewDelta(dx: 0, dy: 60, zoomScale: 0.25, remoteBackingScale: 2.0, speedMultiplier: 1.0)
+        XCTAssertEqual(s2.verticalSteps, 20)
 
-        // Finger drags up (negative dy) -> negative vertical steps
-        let s3 = acc.consume(dx: 2, dy: -28)
-        XCTAssertEqual(s3.verticalSteps, -2)
+        // Dragging finger up at 1.5x speed preset emits 1.5x steps in negative direction.
+        acc.reset()
+        let s3 = acc.consumeViewDelta(dx: 2, dy: -60, zoomScale: 0.5, remoteBackingScale: 2.0, speedMultiplier: 1.5)
+        XCTAssertEqual(s3.verticalSteps, -15)
         XCTAssertEqual(s3.horizontalSteps, 0)
 
-        // Deliberate horizontal swipe with tiny vertical wobble -> horizontal steps, 0 vertical
+        // Deliberate horizontal swipe with tiny vertical wobble -> horizontal steps, 0 vertical.
         acc.reset()
-        let s4 = acc.consume(dx: -38, dy: 3)
+        let s4 = acc.consumeViewDelta(dx: -40, dy: 3, zoomScale: 0.5, remoteBackingScale: 2.0, speedMultiplier: 1.0)
         XCTAssertEqual(s4.verticalSteps, 0)
-        XCTAssertEqual(s4.horizontalSteps, -2)
+        XCTAssertEqual(s4.horizontalSteps, -5)
+    }
+
+    func testTouchScrollMomentumAndFramebufferBackingScaleAndBatchedRFBScroll() {
+        // Exact Retina 4.5K iMac backing scale from display metadata
+        let imacDisplay = DesktopDisplayInfo(
+            id: 1,
+            bounds: CGRect(x: 0, y: 0, width: 2240, height: 1260),
+            pixelWidth: 4480,
+            pixelHeight: 2520,
+            isMain: true
+        )
+        XCTAssertEqual(
+            DesktopCoordinateMap.framebufferBackingScale(displays: [imacDisplay], framebufferSize: CGSize(width: 4480, height: 2520)),
+            2.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            DesktopCoordinateMap.framebufferBackingScale(displays: [], framebufferSize: CGSize(width: 1440, height: 900)),
+            1.0,
+            accuracy: 0.001
+        )
+
+        // Momentum ignores gentle lifts below threshold
+        var mom = TouchScrollMomentum()
+        XCTAssertFalse(mom.start(velocityX: 20, velocityY: 120, anchorRemotePoint: CGPoint(x: 400, y: 300)))
+        XCTAssertFalse(mom.isActive)
+
+        // Fast vertical flick starts, suppresses small horizontal wobble, decays smoothly, and stops
+        XCTAssertTrue(mom.start(velocityX: 60, velocityY: -1400, anchorRemotePoint: CGPoint(x: 400, y: 300)))
+        XCTAssertEqual(mom.velocityX, 0, accuracy: 0.001)
+        var totalDY: CGFloat = 0
+        var frames = 0
+        while let delta = mom.step(dt: 1.0 / 60.0) {
+            totalDY += delta.dy
+            frames += 1
+            if frames > 120 { break }
+        }
+        XCTAssertFalse(mom.isActive)
+        XCTAssertGreaterThan(frames, 10)
+        XCTAssertLessThan(totalDY, -120)
+
+        // Batched RFB scroll encoding packs 24 steps cleanly into 24 * 12 = 288 bytes (no 12-step truncation)
+        let batch = RFBClient.encodeScrollEvents(
+            x: 500,
+            y: 400,
+            desktopWidth: 1440,
+            desktopHeight: 900,
+            verticalSteps: -24,
+            horizontalSteps: 0
+        )
+        XCTAssertEqual(batch.count, 24 * 12)
+        XCTAssertEqual(batch[0], 5) // PointerEvent
+        XCTAssertEqual(batch[1], RFBMouseButton.scrollDown.rawValue)
+        XCTAssertEqual(batch[6], 5)
+        XCTAssertEqual(batch[7], 0)
     }
 
     func testOutsideCloseOverlayDetectsBlackMarginsAndClampsButtonSafely() {

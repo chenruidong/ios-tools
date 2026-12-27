@@ -316,6 +316,8 @@ struct RemoteSessionView: View {
                 frameVersion: controller.frameVersion,
                 interactionMode: controller.interactionMode,
                 displayScaleMode: controller.displayScaleMode,
+                remoteBackingScale: controller.remoteBackingScale,
+                scrollSpeedMultiplier: CGFloat(controller.scrollSpeedPreset.rawValue),
                 isTapToReadArmed: controller.isTapToReadArmed,
                 bottomChromeInset: currentBottomChromeInset,
                 isKeyboardVisible: $controller.isKeyboardVisible,

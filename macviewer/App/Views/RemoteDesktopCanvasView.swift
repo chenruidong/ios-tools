@@ -14,6 +14,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
     let frameVersion: UInt64
     let interactionMode: TouchInteractionMode
     let displayScaleMode: DisplayScaleMode
+    let remoteBackingScale: CGFloat
+    let scrollSpeedMultiplier: CGFloat
     let isTapToReadArmed: Bool
     let bottomChromeInset: CGFloat
     @Binding var isKeyboardVisible: Bool
@@ -56,6 +58,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         view.onRemoteContentFrameChanged = onRemoteContentFrameChanged
         view.onKeyboardOverlapChanged = onKeyboardOverlapChanged
         view.preferredScaleMode = displayScaleMode
+        view.remoteBackingScale = remoteBackingScale
+        view.scrollSpeedMultiplier = scrollSpeedMultiplier
         view.isTapToReadArmed = isTapToReadArmed
         view.bottomChromeInset = bottomChromeInset
         view.onKeyboardVisibilityChanged = { visible in
@@ -87,6 +91,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
         uiView.onRemoteContentFrameChanged = onRemoteContentFrameChanged
         uiView.onKeyboardOverlapChanged = onKeyboardOverlapChanged
         uiView.preferredScaleMode = displayScaleMode
+        uiView.remoteBackingScale = remoteBackingScale
+        uiView.scrollSpeedMultiplier = scrollSpeedMultiplier
         uiView.isTapToReadArmed = isTapToReadArmed
         let chromeInsetChanged = abs(uiView.bottomChromeInset - bottomChromeInset) > 0.5
         uiView.bottomChromeInset = bottomChromeInset
@@ -150,6 +156,8 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     var onVisibleRemoteRectChanged: ((CGRect) -> Void)?
     var onRemoteContentFrameChanged: ((CGRect) -> Void)?
     var preferredScaleMode: DisplayScaleMode = .readable
+    var remoteBackingScale: CGFloat = 1.0
+    var scrollSpeedMultiplier: CGFloat = 1.0
     var isTapToReadArmed: Bool = false
     var bottomChromeInset: CGFloat = 0
 
@@ -233,10 +241,19 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         return gr
     }()
 
-    private var oneFingerScrollAccumulator = TouchScrollStepAccumulator(verticalThreshold: 14, horizontalThreshold: 18)
-    private var twoFingerScrollAccumulator = TouchScrollStepAccumulator(verticalThreshold: 18, horizontalThreshold: 18)
+    private var oneFingerScrollAccumulator = TouchScrollStepAccumulator(
+        macPointsPerVerticalStep: TouchScrollStepAccumulator.defaultOneFingerMacPointsPerVerticalStep,
+        macPointsPerHorizontalStep: TouchScrollStepAccumulator.defaultOneFingerMacPointsPerHorizontalStep
+    )
+    private var twoFingerScrollAccumulator = TouchScrollStepAccumulator(
+        macPointsPerVerticalStep: 9.0,
+        macPointsPerHorizontalStep: 10.0
+    )
     private var activeOneFingerScrollAnchor: CGPoint?
     private var activeTwoFingerScrollAnchor: CGPoint?
+    private var scrollMomentum = TouchScrollMomentum()
+    private var momentumDisplayLink: CADisplayLink?
+    private var lastMomentumTimestamp: CFTimeInterval = 0
 
     var isOneFingerScrollEnabledForTesting: Bool { oneFingerScrollRecognizer.isEnabled }
     var isTwoFingerScrollEnabledForTesting: Bool { twoFingerScrollRecognizer.isEnabled }
@@ -257,7 +274,20 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     }
 
     deinit {
+        stopScrollMomentum()
         NotificationCenter.default.removeObserver(self)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            stopScrollMomentum()
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        stopScrollMomentum()
+        super.touchesBegan(touches, with: event)
     }
 
     private func setupScrollView() {
@@ -386,6 +416,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
 
     func setInteractionMode(_ mode: TouchInteractionMode) {
         guard mode != currentMode || !hasAppliedInitialInteractionMode else { return }
+        stopScrollMomentum()
         hasAppliedInitialInteractionMode = true
         currentMode = mode
         switch mode {
@@ -634,6 +665,14 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         screenView
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        stopScrollMomentum()
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        stopScrollMomentum()
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerContent()
         reportZoomPercent()
@@ -709,6 +748,7 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     // MARK: - Gesture Actions
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
+        stopScrollMomentum()
         let viewPt = gr.location(in: self)
         let local = gr.location(in: screenView)
         if OutsideCloseOverlayMath.isOutsideRemoteScreen(localPoint: local, remoteSize: remoteSize) {
@@ -795,20 +835,90 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
         }
     }
 
+    private func effectiveRemoteBackingScale() -> CGFloat {
+        if remoteBackingScale >= 0.5 {
+            return remoteBackingScale
+        }
+        return DisplayViewportMath.estimatedBackingScale(for: remoteSize)
+    }
+
+    private func startScrollMomentum(velocity: CGPoint, anchor: CGPoint) {
+        stopScrollMomentum()
+        guard scrollMomentum.start(velocityX: velocity.x, velocityY: velocity.y, anchorRemotePoint: anchor) else {
+            return
+        }
+        lastMomentumTimestamp = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(handleMomentumTick(_:)))
+        link.add(to: .main, forMode: .common)
+        momentumDisplayLink = link
+    }
+
+    private func stopScrollMomentum() {
+        momentumDisplayLink?.invalidate()
+        momentumDisplayLink = nil
+        scrollMomentum.stop()
+    }
+
+    @objc private func handleMomentumTick(_ link: CADisplayLink) {
+        guard currentMode == .scroll, scrollMomentum.isActive else {
+            stopScrollMomentum()
+            return
+        }
+        let now = link.timestamp > 0 ? link.timestamp : CACurrentMediaTime()
+        let dt = CGFloat(max(0.004, min(0.05, now - lastMomentumTimestamp)))
+        lastMomentumTimestamp = now
+
+        let anchor = scrollMomentum.anchorRemotePoint
+        guard let delta = scrollMomentum.step(dt: dt) else {
+            stopScrollMomentum()
+            return
+        }
+        let steps = oneFingerScrollAccumulator.consumeViewDelta(
+            dx: delta.dx,
+            dy: delta.dy,
+            zoomScale: scrollView.zoomScale,
+            remoteBackingScale: effectiveRemoteBackingScale(),
+            speedMultiplier: scrollSpeedMultiplier
+        )
+        if steps.verticalSteps != 0 || steps.horizontalSteps != 0 {
+            onScroll?(anchor, steps.verticalSteps, steps.horizontalSteps)
+        }
+        if !scrollMomentum.isActive {
+            stopScrollMomentum()
+        }
+    }
+
     @objc private func handleOneFingerScroll(_ gr: UIPanGestureRecognizer) {
         switch gr.state {
         case .began:
+            stopScrollMomentum()
             oneFingerScrollAccumulator.reset()
             activeOneFingerScrollAnchor = remotePoint(for: gr)
         case .changed:
             guard let pt = remotePoint(for: gr) ?? activeOneFingerScrollAnchor else { return }
+            activeOneFingerScrollAnchor = pt
             let translation = gr.translation(in: self)
             gr.setTranslation(.zero, in: self)
-            let steps = oneFingerScrollAccumulator.consume(dx: translation.x, dy: translation.y)
+            let steps = oneFingerScrollAccumulator.consumeViewDelta(
+                dx: translation.x,
+                dy: translation.y,
+                zoomScale: scrollView.zoomScale,
+                remoteBackingScale: effectiveRemoteBackingScale(),
+                speedMultiplier: scrollSpeedMultiplier
+            )
             if steps.verticalSteps != 0 || steps.horizontalSteps != 0 {
                 onScroll?(pt, steps.verticalSteps, steps.horizontalSteps)
             }
+        case .ended:
+            if let anchor = remotePoint(for: gr) ?? activeOneFingerScrollAnchor {
+                let velocity = gr.velocity(in: self)
+                startScrollMomentum(velocity: velocity, anchor: anchor)
+            } else {
+                oneFingerScrollAccumulator.reset()
+            }
+            activeOneFingerScrollAnchor = nil
         default:
+            stopScrollMomentum()
             oneFingerScrollAccumulator.reset()
             activeOneFingerScrollAnchor = nil
         }
@@ -817,13 +927,20 @@ final class RemoteDesktopContainerView: UIView, UIScrollViewDelegate, UIGestureR
     @objc private func handleTwoFingerScroll(_ gr: UIPanGestureRecognizer) {
         switch gr.state {
         case .began:
+            stopScrollMomentum()
             twoFingerScrollAccumulator.reset()
             activeTwoFingerScrollAnchor = remotePoint(for: gr)
         case .changed:
             guard let pt = remotePoint(for: gr) ?? activeTwoFingerScrollAnchor else { return }
             let translation = gr.translation(in: self)
             gr.setTranslation(.zero, in: self)
-            let steps = twoFingerScrollAccumulator.consume(dx: translation.x, dy: translation.y)
+            let steps = twoFingerScrollAccumulator.consumeViewDelta(
+                dx: translation.x,
+                dy: translation.y,
+                zoomScale: scrollView.zoomScale,
+                remoteBackingScale: effectiveRemoteBackingScale(),
+                speedMultiplier: scrollSpeedMultiplier
+            )
             if steps.verticalSteps != 0 || steps.horizontalSteps != 0 {
                 onScroll?(pt, steps.verticalSteps, steps.horizontalSteps)
             }

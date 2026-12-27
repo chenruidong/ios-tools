@@ -98,6 +98,26 @@ struct MoreActionsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Scroll Speed")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(controller.scrollSpeedPreset.descriptionText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Picker("Scroll Speed", selection: $controller.scrollSpeedPreset) {
+                            ForEach(ScrollSpeedPreset.allCases, id: \.self) { preset in
+                                Text(preset.shortLabel).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 4)
                 } header: {
                     Text("One-Finger Touch Mode")
                 }

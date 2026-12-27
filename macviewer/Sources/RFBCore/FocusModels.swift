@@ -449,6 +449,20 @@ public enum DesktopCoordinateMap {
         return desktopBounds
     }
 
+    /// Returns the ratio of RFB framebuffer pixels per macOS logical point (e.g. 2.0 on Retina, 1.0 on 1x displays).
+    public static func framebufferBackingScale(
+        displays: [DesktopDisplayInfo],
+        framebufferSize: CGSize
+    ) -> CGFloat {
+        guard framebufferSize.width > 0, framebufferSize.height > 0,
+              let desktopBounds = unifiedDesktopBounds(displays: displays, framebufferSize: framebufferSize),
+              desktopBounds.height > 0 else {
+            return DisplayViewportMath.estimatedBackingScale(for: framebufferSize)
+        }
+        let scale = framebufferSize.height / desktopBounds.height
+        return max(0.5, min(4.0, scale))
+    }
+
     /// Maps an RFB framebuffer pixel coordinate back into macOS global desktop points.
     public static func desktopPoint(
         forFramebufferPoint point: CGPoint,

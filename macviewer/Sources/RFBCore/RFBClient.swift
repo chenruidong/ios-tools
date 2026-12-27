@@ -301,17 +301,57 @@ public final class RFBClient: @unchecked Sendable {
 
     // MARK: - Input Events
 
+    public static func encodePointerEvent(x: UInt16, y: UInt16, buttonMask: UInt8) -> Data {
+        var msg = Data(capacity: 6)
+        msg.append(5) // PointerEvent
+        msg.append(buttonMask)
+        msg.appendBigEndian(x)
+        msg.appendBigEndian(y)
+        return msg
+    }
+
+    public static func encodeScrollEvents(
+        x: Int,
+        y: Int,
+        desktopWidth: Int,
+        desktopHeight: Int,
+        verticalSteps: Int = 0,
+        horizontalSteps: Int = 0,
+        maxStepsPerAxis: Int = 48
+    ) -> Data {
+        let clampedX = UInt16(max(0, min(desktopWidth > 0 ? desktopWidth - 1 : 65535, x)))
+        let clampedY = UInt16(max(0, min(desktopHeight > 0 ? desktopHeight - 1 : 65535, y)))
+        let vCount = min(abs(verticalSteps), max(1, maxStepsPerAxis))
+        let hCount = min(abs(horizontalSteps), max(1, maxStepsPerAxis))
+        guard vCount > 0 || hCount > 0 else { return Data() }
+
+        var batch = Data(capacity: (vCount + hCount) * 12)
+        if vCount > 0 {
+            let button: RFBMouseButton = verticalSteps > 0 ? .scrollUp : .scrollDown
+            let down = encodePointerEvent(x: clampedX, y: clampedY, buttonMask: button.rawValue)
+            let up = encodePointerEvent(x: clampedX, y: clampedY, buttonMask: 0)
+            for _ in 0..<vCount {
+                batch.append(down)
+                batch.append(up)
+            }
+        }
+        if hCount > 0 {
+            let button: RFBMouseButton = horizontalSteps > 0 ? .scrollLeft : .scrollRight
+            let down = encodePointerEvent(x: clampedX, y: clampedY, buttonMask: button.rawValue)
+            let up = encodePointerEvent(x: clampedX, y: clampedY, buttonMask: 0)
+            for _ in 0..<hCount {
+                batch.append(down)
+                batch.append(up)
+            }
+        }
+        return batch
+    }
+
     public func sendPointerEvent(x: Int, y: Int, buttonMask: UInt8) {
         guard let stream = activeStream() else { return }
         let clampedX = UInt16(max(0, min(desktopWidth > 0 ? desktopWidth - 1 : 65535, x)))
         let clampedY = UInt16(max(0, min(desktopHeight > 0 ? desktopHeight - 1 : 65535, y)))
-
-        var msg = Data(capacity: 6)
-        msg.append(5) // PointerEvent
-        msg.append(buttonMask)
-        msg.appendBigEndian(clampedX)
-        msg.appendBigEndian(clampedY)
-        stream.sendFireAndForget(msg)
+        stream.sendFireAndForget(Self.encodePointerEvent(x: clampedX, y: clampedY, buttonMask: buttonMask))
     }
 
     public func sendClick(x: Int, y: Int, button: RFBMouseButton = .left, count: Int = 1) {
@@ -323,20 +363,18 @@ public final class RFBClient: @unchecked Sendable {
     }
 
     public func sendScroll(x: Int, y: Int, verticalSteps: Int = 0, horizontalSteps: Int = 0) {
-        if verticalSteps != 0 {
-            let button: RFBMouseButton = verticalSteps > 0 ? .scrollUp : .scrollDown
-            for _ in 0..<min(abs(verticalSteps), 12) {
-                sendPointerEvent(x: x, y: y, buttonMask: button.rawValue)
-                sendPointerEvent(x: x, y: y, buttonMask: 0)
-            }
-        }
-        if horizontalSteps != 0 {
-            let button: RFBMouseButton = horizontalSteps > 0 ? .scrollLeft : .scrollRight
-            for _ in 0..<min(abs(horizontalSteps), 12) {
-                sendPointerEvent(x: x, y: y, buttonMask: button.rawValue)
-                sendPointerEvent(x: x, y: y, buttonMask: 0)
-            }
-        }
+        guard let stream = activeStream() else { return }
+        let (w, h) = currentDimensions()
+        let batch = Self.encodeScrollEvents(
+            x: x,
+            y: y,
+            desktopWidth: w,
+            desktopHeight: h,
+            verticalSteps: verticalSteps,
+            horizontalSteps: horizontalSteps
+        )
+        guard !batch.isEmpty else { return }
+        stream.sendFireAndForget(batch)
     }
 
     public static let lockScreenShortcut: (modifiers: [UInt32], keysym: UInt32) = (

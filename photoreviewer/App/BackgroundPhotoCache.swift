@@ -4,11 +4,47 @@ import Foundation
 import UIKit
 
 struct PersistedWarmDeck: Codable, Equatable, Sendable {
-    var version: Int = 1
+    var version: Int = 2
     var savedAt: Date
     var swipeItems: [PhotoItem]
     var galleryItems: [PhotoItem]
     var reviewedIDs: [String]
+    var pendingDeleteItems: [PhotoItem]
+
+    init(
+        version: Int = 2,
+        savedAt: Date,
+        swipeItems: [PhotoItem],
+        galleryItems: [PhotoItem],
+        reviewedIDs: [String],
+        pendingDeleteItems: [PhotoItem] = []
+    ) {
+        self.version = version
+        self.savedAt = savedAt
+        self.swipeItems = swipeItems
+        self.galleryItems = galleryItems
+        self.reviewedIDs = reviewedIDs
+        self.pendingDeleteItems = pendingDeleteItems
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case savedAt
+        case swipeItems
+        case galleryItems
+        case reviewedIDs
+        case pendingDeleteItems
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.savedAt = try container.decode(Date.self, forKey: .savedAt)
+        self.swipeItems = try container.decode([PhotoItem].self, forKey: .swipeItems)
+        self.galleryItems = try container.decode([PhotoItem].self, forKey: .galleryItems)
+        self.reviewedIDs = try container.decode([String].self, forKey: .reviewedIDs)
+        self.pendingDeleteItems = try container.decodeIfPresent([PhotoItem].self, forKey: .pendingDeleteItems) ?? []
+    }
 }
 
 enum CachedImageTier: String, Sendable {

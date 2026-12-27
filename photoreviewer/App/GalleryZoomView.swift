@@ -126,6 +126,27 @@ struct GalleryZoomView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 6) {
+                    if controller.pendingDeleteCount > 0 {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Task {
+                                await controller.flushPendingDeletes()
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "trash.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("\(controller.pendingDeleteCount)/\(controller.deleteBatchThreshold)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            .background(Color.red.opacity(0.90), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         Task {

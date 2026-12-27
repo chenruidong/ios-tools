@@ -158,14 +158,54 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
 
-            if controller.deletedSessionCount > 0 || controller.totalLibraryCount > 0 {
+            if controller.pendingDeleteCount > 0 {
+                HStack(spacing: 4) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.2)) {
+                            controller.undoLastPendingDelete()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(.white.opacity(0.20), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Undo Last Queued Delete")
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        Task {
+                            await controller.flushPendingDeletes()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "trash.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("\(controller.pendingDeleteCount)/\(controller.deleteBatchThreshold)")
+                                .font(.caption.weight(.bold).monospacedDigit())
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.leading, 4)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(controller.pendingDeleteCount) Queued Photos Now")
+                }
+                .padding(.leading, 3)
+                .background(Color.red.opacity(0.90), in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+            } else if controller.deletedSessionCount > 0 || controller.effectiveLibraryCount > 0 {
                 HStack(spacing: 8) {
                     if controller.deletedSessionCount > 0 {
                         Label("\(controller.deletedSessionCount)", systemImage: "trash")
                             .foregroundStyle(onDarkCanvas ? Color(red: 1.0, green: 0.52, blue: 0.48) : Color.red)
                     }
-                    if controller.totalLibraryCount > 0 {
-                        Text(controller.totalLibraryCount.formatted())
+                    if controller.effectiveLibraryCount > 0 {
+                        Text(controller.effectiveLibraryCount.formatted())
                             .foregroundStyle(onDarkCanvas ? .white.opacity(0.88) : .primary.opacity(0.82))
                     }
                 }

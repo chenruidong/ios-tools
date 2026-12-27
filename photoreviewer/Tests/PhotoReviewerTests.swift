@@ -243,38 +243,74 @@ final class PhotoReviewerTests: XCTestCase {
     }
 
     @MainActor
-    func testSwipeLeftDeletesDirectlyAndRollsBackWhenSystemPromptCancelled() async {
+    func testSwipeDeletesBatchEveryTenDecisionsWithUndoAndManualFlush() async {
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("PhotoReviewerDeleteTest-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("PhotoReviewerBatchDeleteTest-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let backend = MockPhotoLibraryBackend(count: 6)
+        let backend = MockPhotoLibraryBackend(count: 16)
         let cache = BackgroundPhotoCache(directoryURL: tempDir)
         let resolver = LocationResolver(cache: cache)
         let controller = PhotoReviewController(backend: backend, cache: cache, locationResolver: resolver)
+        XCTAssertEqual(controller.deleteBatchThreshold, 10)
 
         await controller.bootIfNeeded()
-        let firstID = controller.currentSwipePhoto!.id
-        let secondID = controller.nextSwipePhoto!.id
 
-        // Direct delete succeeds without extra in-app confirmation
+        // Swipes 1..9 queue silently without triggering any PhotoKit delete prompt
+        var expectedBatchIDs: [String] = []
+        for step in 1...9 {
+            let currentID = controller.currentSwipePhoto!.id
+            expectedBatchIDs.append(currentID)
+            await controller.deleteCurrentSwipePhoto()
+            XCTAssertTrue(backend.deletedBatches.isEmpty, "No system prompt should fire at \(step)/10")
+            XCTAssertEqual(controller.pendingDeleteCount, step)
+            XCTAssertEqual(controller.effectiveLibraryCount, 16 - step)
+            XCTAssertFalse(controller.galleryPhotos.contains(where: { $0.id == currentID }))
+        }
+
+        // Test Undo on the 9th queued delete before reaching 10
+        let ninthID = expectedBatchIDs.removeLast()
+        controller.undoLastPendingDelete()
+        XCTAssertEqual(controller.pendingDeleteCount, 8)
+        XCTAssertEqual(controller.currentSwipePhoto?.id, ninthID)
+        XCTAssertEqual(controller.effectiveLibraryCount, 8)
+
+        // Re-delete 9th and then 10th -> triggers ONE single PhotoKit deleteAssets batch of all 10 IDs
+        expectedBatchIDs.append(controller.currentSwipePhoto!.id)
         await controller.deleteCurrentSwipePhoto()
-        XCTAssertEqual(backend.deletedBatches, [[firstID]])
-        XCTAssertEqual(controller.deletedSessionCount, 1)
-        XCTAssertEqual(controller.totalLibraryCount, 5)
-        XCTAssertEqual(controller.currentSwipePhoto?.id, secondID)
-        XCTAssertFalse(controller.galleryPhotos.contains(where: { $0.id == firstID }))
+        XCTAssertEqual(controller.pendingDeleteCount, 9)
+        XCTAssertTrue(backend.deletedBatches.isEmpty)
 
-        // Simulate user declining iOS TCC delete prompt: item must roll back cleanly
+        expectedBatchIDs.append(controller.currentSwipePhoto!.id)
+        await controller.deleteCurrentSwipePhoto()
+        XCTAssertEqual(backend.deletedBatches.count, 1, "10th delete decision must flush once")
+        XCTAssertEqual(backend.deletedBatches[0], expectedBatchIDs)
+        XCTAssertEqual(controller.pendingDeleteCount, 0)
+        XCTAssertEqual(controller.deletedSessionCount, 10)
+        XCTAssertEqual(controller.totalLibraryCount, 6)
+
+        // Queue 2 more and test manual flush when user declines vs accepts OS prompt
+        let extra1 = controller.currentSwipePhoto!.id
+        await controller.deleteCurrentSwipePhoto()
+        let extra2 = controller.currentSwipePhoto!.id
+        await controller.deleteCurrentSwipePhoto()
+        XCTAssertEqual(controller.pendingDeleteCount, 2)
+
         backend.shouldAllowDelete = false
-        await controller.deleteCurrentSwipePhoto()
-        XCTAssertEqual(controller.currentSwipePhoto?.id, secondID)
-        XCTAssertEqual(controller.totalLibraryCount, 5)
-        XCTAssertEqual(controller.deletedSessionCount, 1)
+        let cancelledResult = await controller.flushPendingDeletes()
+        XCTAssertFalse(cancelledResult)
+        XCTAssertEqual(controller.pendingDeleteCount, 2, "Cancelled batch prompt preserves queued decisions for retry or undo")
+
+        backend.shouldAllowDelete = true
+        let retryResult = await controller.flushPendingDeletes()
+        XCTAssertTrue(retryResult)
+        XCTAssertEqual(controller.pendingDeleteCount, 0)
+        XCTAssertEqual(backend.deletedBatches.last, [extra1, extra2])
+        XCTAssertEqual(controller.deletedSessionCount, 12)
     }
 
     @MainActor
-    func testGalleryMultiSelectBatchDeleteAndZoomDelete() async {
+    func testGalleryMultiSelectBatchDeleteCombinesQueuedDeletesAndZoomQueues() async {
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("PhotoReviewerGalleryTest-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -287,7 +323,17 @@ final class PhotoReviewerTests: XCTestCase {
         await controller.bootIfNeeded()
         XCTAssertEqual(controller.galleryPhotos.count, 10)
 
-        // Multi-select 3 photos and delete in a single batch
+        // Queue 1 photo via Zoomed-In Delete (no immediate prompt)
+        let zoomTarget = controller.galleryPhotos[0]
+        let expectedNextAfterZoomDelete = controller.galleryPhotos[1]
+        controller.openZoom(for: zoomTarget)
+        await controller.deleteZoomedPhoto()
+        XCTAssertEqual(controller.zoomedPhoto?.id, expectedNextAfterZoomDelete.id)
+        XCTAssertEqual(controller.pendingDeleteCount, 1)
+        XCTAssertTrue(backend.deletedBatches.isEmpty)
+        controller.closeZoom()
+
+        // Multi-select 3 photos in Gallery and tap Delete -> flushes all 4 (1 queued + 3 selected) in ONE prompt
         controller.isSelecting = true
         let batch = Array(controller.galleryPhotos.prefix(3))
         for item in batch {
@@ -297,20 +343,28 @@ final class PhotoReviewerTests: XCTestCase {
 
         await controller.deleteSelectedGalleryPhotos()
         XCTAssertEqual(backend.deletedBatches.count, 1)
-        XCTAssertEqual(Set(backend.deletedBatches[0]), Set(batch.map(\.id)))
+        XCTAssertEqual(Set(backend.deletedBatches[0]), Set([zoomTarget.id] + batch.map(\.id)))
+        XCTAssertEqual(controller.pendingDeleteCount, 0)
         XCTAssertFalse(controller.isSelecting)
         XCTAssertTrue(controller.selectedIDs.isEmpty)
-        XCTAssertEqual(controller.galleryPhotos.count, 7)
-
-        // Tap first remaining photo to zoom in, then hit Delete in zoomed mode -> advances automatically
-        let zoomTarget = controller.galleryPhotos[0]
-        let expectedNextAfterZoomDelete = controller.galleryPhotos[1]
-        controller.openZoom(for: zoomTarget)
-        XCTAssertEqual(controller.zoomedPhoto?.id, zoomTarget.id)
-
-        await controller.deleteZoomedPhoto()
-        XCTAssertEqual(controller.zoomedPhoto?.id, expectedNextAfterZoomDelete.id)
         XCTAssertEqual(controller.galleryPhotos.count, 6)
+    }
+
+    func testPersistedWarmDeckDecodesLegacyV1WithoutPendingDeletes() throws {
+        let v1JSON = """
+        {
+          "version": 1,
+          "savedAt": "2026-12-27T23:00:00Z",
+          "swipeItems": [],
+          "galleryItems": [],
+          "reviewedIDs": ["abc"]
+        }
+        """.data(using: .utf8)!
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(PersistedWarmDeck.self, from: v1JSON)
+        XCTAssertEqual(decoded.reviewedIDs, ["abc"])
+        XCTAssertTrue(decoded.pendingDeleteItems.isEmpty)
     }
 
     @MainActor

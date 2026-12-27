@@ -10,6 +10,7 @@ A collection of small, single-purpose iOS apps I build for personal use. Each to
 | [`jiaobei/`](jiaobei/) | **Jiaobei** | Pure-Swift iPhone & iPad Jiaobei (擲筊) moon-block divination app with automatic CoreMotion shake-to-toss, manual toss button, bundled bamboo shake and wood landing audio, and zero third-party dependencies. |
 | [`macviewer/`](macviewer/) | **MacViewer** | Pure-Swift iPhone & iPad remote Mac client over Tailscale using built-in macOS Screen Sharing (RFB 3.889 / Apple Diffie-Hellman) with zero third-party dependencies. |
 | [`notepad/`](notepad/) | **Notepad** | Dead-simple auto-saving iPhone, iPad & macOS scratchpad with local-first CloudKit iCloud sync, one-tap **Paste**, **Copy All**, **Clear** with Undo, an adaptive multi-note switcher (floating stack on iPhone, right-side panel on iPad, collapsible sidebar on macOS), and iPhone **Action Button** support (`New Note`). |
+| [`photoreviewer/`](photoreviewer/) | **Photo Reviewer** | Instant-launching iPhone & iPad random photo reviewer with 3-tier background warm caching, Swipe mode (swipe left to delete, swipe right to keep), Gallery mode (multi-select batch delete or tap-to-zoom with dedicated Delete button and pinch-back-to-grid), native HDR/Live Photo zoom, location/EXIF map inspector, chronological **"In Library"** timeline context, and direct deletion to Apple Photos' Recently Deleted. |
 
 ## Quick Start
 

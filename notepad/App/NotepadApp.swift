@@ -1,7 +1,20 @@
 import SwiftUI
+import UIKit
+
+final class NotepadAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Enables silent APNs pushes for CloudKit CKSyncEngine without requesting user notification alerts.
+        application.registerForRemoteNotifications()
+        return true
+    }
+}
 
 @main
 struct NotepadApp: App {
+    @UIApplicationDelegateAdaptor(NotepadAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store: ScratchpadStore
 
@@ -12,6 +25,9 @@ struct NotepadApp: App {
         let args = ProcessInfo.processInfo.arguments
         self.openListOnLaunch = args.contains("-openNoteList")
         self.previewStackFanOnLaunch = args.contains("-previewStackFan")
+
+        let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let disableSync = isTestHost || args.contains("-disableCloudSync")
 
         let createdStore: ScratchpadStore
         if args.contains("-clearOnLaunch") {
@@ -26,7 +42,9 @@ struct NotepadApp: App {
             createdStore = ScratchpadStore(initialOverrideNotes: [seeded])
             createdStore.saveNow()
         } else {
-            createdStore = ScratchpadStore()
+            let coordinator: NotesSyncCoordinating? = disableSync ? nil : CloudKitNotesSyncCoordinator()
+            createdStore = ScratchpadStore(syncCoordinator: coordinator)
+            createdStore.startSyncIfNeeded()
         }
 
         NewNoteActionBridge.register {
@@ -48,8 +66,13 @@ struct NotepadApp: App {
                 }
             }
             .onChange(of: scenePhase) { _, newPhase in
-                if newPhase == .inactive || newPhase == .background {
-                    store.saveNow()
+                switch newPhase {
+                case .active:
+                    store.handleSceneBecameActive()
+                case .inactive, .background:
+                    store.handleSceneEnteringBackground()
+                @unknown default:
+                    break
                 }
             }
         }

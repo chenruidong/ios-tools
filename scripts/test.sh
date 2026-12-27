@@ -38,6 +38,7 @@ for tool in "${tools[@]}"; do
     echo "Unknown tool '$tool' (missing $app_env)"
     exit 1
   fi
+  MAC_SCHEME=""
   # shellcheck disable=SC1090
   source "$app_env"
   mkdir -p "$tool_dir/build"
@@ -52,4 +53,18 @@ for tool in "${tools[@]}"; do
     exit 1
   fi
   grep -E "Executed" "$log" | tail -1
+
+  if [ -n "$MAC_SCHEME" ]; then
+    mac_log="$tool_dir/build/test-mac.log"
+    echo "testing ${MAC_SCHEME} on macOS…"
+    if ! xcodebuild -project "$tool_dir/$PROJECT" -scheme "$MAC_SCHEME" \
+         -destination "platform=macOS" \
+         -derivedDataPath "$tool_dir/build/dd-mac-test" \
+         CODE_SIGN_IDENTITY="-" CODE_SIGN_ENTITLEMENTS="" CODE_SIGNING_REQUIRED=NO test > "$mac_log" 2>&1; then
+      grep -E "error:|failed|Test Case" "$mac_log" | tail -30
+      echo "macOS tests failed for ${tool} (full log: $mac_log)"
+      exit 1
+    fi
+    grep -E "Executed" "$mac_log" | tail -1
+  fi
 done

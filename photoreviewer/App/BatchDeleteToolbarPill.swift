@@ -8,6 +8,7 @@ struct BatchDeleteToolbarPill: View {
     @ObservedObject var controller: PhotoReviewController
     var onDarkCanvas: Bool = true
     var compact: Bool = false
+    var showLibraryCount: Bool = true
 
     var body: some View {
         if controller.pendingDeleteCount > 0 {
@@ -151,7 +152,7 @@ struct BatchDeleteToolbarPill: View {
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(onDarkCanvas ? .white.opacity(0.70) : .secondary)
 
-                if !compact && controller.effectiveLibraryCount > 0 {
+                if !compact && showLibraryCount && controller.effectiveLibraryCount > 0 {
                     Text("·")
                         .foregroundStyle(onDarkCanvas ? .white.opacity(0.45) : .secondary)
                     Text(controller.effectiveLibraryCount.formatted())

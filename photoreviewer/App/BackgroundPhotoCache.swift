@@ -4,16 +4,18 @@ import Foundation
 import UIKit
 
 struct PersistedWarmDeck: Codable, Equatable, Sendable {
-    var version: Int = 2
+    var version: Int = 3
     var savedAt: Date
+    var filter: PhotoLibraryFilter
     var swipeItems: [PhotoItem]
     var galleryItems: [PhotoItem]
     var reviewedIDs: [String]
     var pendingDeleteItems: [PhotoItem]
 
     init(
-        version: Int = 2,
+        version: Int = 3,
         savedAt: Date,
+        filter: PhotoLibraryFilter = .allPhotos,
         swipeItems: [PhotoItem],
         galleryItems: [PhotoItem],
         reviewedIDs: [String],
@@ -21,6 +23,7 @@ struct PersistedWarmDeck: Codable, Equatable, Sendable {
     ) {
         self.version = version
         self.savedAt = savedAt
+        self.filter = filter
         self.swipeItems = swipeItems
         self.galleryItems = galleryItems
         self.reviewedIDs = reviewedIDs
@@ -30,6 +33,7 @@ struct PersistedWarmDeck: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version
         case savedAt
+        case filter
         case swipeItems
         case galleryItems
         case reviewedIDs
@@ -40,6 +44,7 @@ struct PersistedWarmDeck: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         self.savedAt = try container.decode(Date.self, forKey: .savedAt)
+        self.filter = try container.decodeIfPresent(PhotoLibraryFilter.self, forKey: .filter) ?? .allPhotos
         self.swipeItems = try container.decode([PhotoItem].self, forKey: .swipeItems)
         self.galleryItems = try container.decode([PhotoItem].self, forKey: .galleryItems)
         self.reviewedIDs = try container.decode([String].self, forKey: .reviewedIDs)

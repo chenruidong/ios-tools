@@ -36,16 +36,55 @@ struct GalleryReviewView: View {
         ZStack(alignment: .bottom) {
             Color(.systemBackground).ignoresSafeArea()
 
-            if controller.galleryPhotos.isEmpty && controller.isPreparingLibrary {
-                ProgressView("Loading Random Gallery…")
+            if controller.galleryPhotos.isEmpty && (controller.isPreparingLibrary || controller.isApplyingFilter) {
+                ProgressView(controller.isApplyingFilter ? "Applying Filter…" : "Loading Random Gallery…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if controller.galleryPhotos.isEmpty {
+                let isFiltered = !controller.activeFilter.isUnfiltered
                 VStack(spacing: 12) {
-                    Image(systemName: "square.grid.3x3")
+                    Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle" : "square.grid.3x3")
                         .font(.system(size: 44, weight: .light))
                         .foregroundStyle(.secondary)
-                    Text("No Photos in Library")
+                    Text(isFiltered ? "No Matching Photos" : "No Photos in Library")
                         .font(.title3.weight(.semibold))
+                    if isFiltered {
+                        Text("No photos match \"\(controller.activeFilterSummary)\".")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task {
+                                    await controller.resetFilter()
+                                }
+                            } label: {
+                                Text("Show All Photos")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .background(Color.accentColor, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    controller.mode = .configure
+                                }
+                            } label: {
+                                Label("Configure", systemImage: "slider.horizontal.3")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .background(Color(.secondarySystemFill), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.top, 4)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

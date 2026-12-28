@@ -8,6 +8,7 @@ struct LaunchConfiguration: Equatable {
     var initialMode: ReviewMode = .swipe
     var demoPermissionState: PhotoAuthorizationState = .authorized
     var demoEmpty: Bool = false
+    var demoInitialFilter: PhotoLibraryFilter? = nil
     var preselectGalleryIDs: Bool = false
     var demoQueuedDeletes: Int = 0
     var openZoomOnLaunch: Bool = false
@@ -29,6 +30,20 @@ struct LaunchConfiguration: Equatable {
         if arguments.contains("-DemoGallery") {
             config.isDemo = true
             config.initialMode = .gallery
+        }
+        if arguments.contains("-DemoConfigure") {
+            config.isDemo = true
+            config.initialMode = .configure
+        }
+        if arguments.contains("-DemoScreenshotsOnly") {
+            config.isDemo = true
+            config.initialMode = .swipe
+            config.demoInitialFilter = .screenshotsOnly
+        }
+        if arguments.contains("-DemoExcludeScreenshots") {
+            config.isDemo = true
+            config.initialMode = .gallery
+            config.demoInitialFilter = .excludeScreenshots
         }
         if arguments.contains("-DemoGallerySelect") {
             config.isDemo = true
@@ -76,11 +91,21 @@ final class PhotoReviewController: ObservableObject {
     static let maxDeleteBatchSize = 500
     static let presetDeleteBatchSizes = [1, 5, 10, 20, 30, 50, 100]
     static let deleteBatchSizeDefaultsKey = "photoreviewer.deleteBatchThreshold"
+    static let activeFilterDefaultsKey = "photoreviewer.activeFilter"
+    static let savedFiltersDefaultsKey = "photoreviewer.savedFilters"
 
     @Published var mode: ReviewMode
     @Published private(set) var authorizationState: PhotoAuthorizationState
     @Published private(set) var isPreparingLibrary: Bool = false
+    @Published private(set) var isApplyingFilter: Bool = false
+    @Published private(set) var unfilteredLibraryCount: Int = 0
     @Published private(set) var totalLibraryCount: Int = 0
+
+    // Library Filter & Catalog state
+    @Published private(set) var activeFilter: PhotoLibraryFilter
+    @Published private(set) var savedFilters: [SavedPhotoFilter]
+    @Published private(set) var catalog: PhotoLibraryCatalog = PhotoLibraryCatalog()
+    @Published private(set) var isLoadingCatalog: Bool = false
 
     // Swipe Mode state
     @Published private(set) var swipeQueue: [PhotoItem] = []
@@ -99,6 +124,7 @@ final class PhotoReviewController: ObservableObject {
     // Batched deletion queue (flushes automatically every `deleteBatchThreshold` delete decisions)
     @Published private(set) var deleteBatchThreshold: Int
     @Published private(set) var pendingDeleteItems: [PhotoItem] = []
+    @Published private(set) var pendingMatchingDeleteCount: Int = 0
     @Published private(set) var isFlushingDeletes: Bool = false
     @Published var isPresentingCustomBatchAlert: Bool = false
 
@@ -119,6 +145,8 @@ final class PhotoReviewController: ObservableObject {
     private var reviewedIDs: [String] = []
     private var reviewedIDSet: Set<String> = []
     private var hasBooted = false
+    private var hasLoadedCatalog = false
+    private var filterGeneration: UInt64 = 0
     private var screenPixelSize: CGSize
     private var thumbnailPixelSize: CGSize
     private var bannerDismissTask: Task<Void, Never>?
@@ -127,7 +155,15 @@ final class PhotoReviewController: ObservableObject {
     var nextSwipePhoto: PhotoItem? { swipeQueue.count > 1 ? swipeQueue[1] : nil }
     var displayedSwipePhoto: PhotoItem? { inspectedTimelineNeighbor ?? currentSwipePhoto }
     var pendingDeleteCount: Int { pendingDeleteItems.count }
-    var effectiveLibraryCount: Int { max(0, totalLibraryCount - pendingDeleteItems.count) }
+    var effectiveLibraryCount: Int { max(0, totalLibraryCount - pendingMatchingDeleteCount) }
+
+    var activeFilterCompactLabel: String {
+        activeFilter.compactToolbarLabel(savedFilters: savedFilters, albumsByID: catalog.albumsByID)
+    }
+
+    var activeFilterSummary: String {
+        activeFilter.humanSummary(albumsByID: catalog.albumsByID)
+    }
 
     private var pendingDeleteIDSet: Set<String> {
         Set(pendingDeleteItems.map(\.id))
@@ -139,6 +175,7 @@ final class PhotoReviewController: ObservableObject {
         locationResolver: LocationResolver,
         launchConfig: LaunchConfiguration = LaunchConfiguration(),
         deleteBatchThreshold: Int? = nil,
+        initialFilter: PhotoLibraryFilter? = nil,
         userDefaults: UserDefaults? = nil
     ) {
         self.backend = backend
@@ -158,6 +195,23 @@ final class PhotoReviewController: ObservableObject {
             initialThreshold = Self.defaultDeleteBatchSize
         }
         self.deleteBatchThreshold = initialThreshold
+
+        if let explicitFilter = initialFilter ?? launchConfig.demoInitialFilter {
+            self.activeFilter = explicitFilter
+        } else if let data = resolvedDefaults?.data(forKey: Self.activeFilterDefaultsKey),
+                  let decoded = try? JSONDecoder().decode(PhotoLibraryFilter.self, from: data) {
+            self.activeFilter = decoded
+        } else {
+            self.activeFilter = .allPhotos
+        }
+
+        if let data = resolvedDefaults?.data(forKey: Self.savedFiltersDefaultsKey),
+           let decoded = try? JSONDecoder().decode([SavedPhotoFilter].self, from: data) {
+            self.savedFilters = decoded
+        } else {
+            self.savedFilters = []
+        }
+
         self.mode = launchConfig.initialMode
         self.authorizationState = backend.authorizationState()
 
@@ -224,23 +278,29 @@ final class PhotoReviewController: ObservableObject {
             reviewedIDs = persisted.reviewedIDs
             reviewedIDSet = Set(persisted.reviewedIDs)
             pendingDeleteItems = persisted.pendingDeleteItems
-            let queuedDeleteIDs = Set(persisted.pendingDeleteItems.map(\.id))
-            swipeQueue = persisted.swipeItems.filter { !queuedDeleteIDs.contains($0.id) }
-            galleryPhotos = persisted.galleryItems.filter { !queuedDeleteIDs.contains($0.id) }
+            if persisted.filter == activeFilter {
+                let queuedDeleteIDs = Set(persisted.pendingDeleteItems.map(\.id))
+                swipeQueue = persisted.swipeItems.filter { !queuedDeleteIDs.contains($0.id) }
+                galleryPhotos = persisted.galleryItems.filter { !queuedDeleteIDs.contains($0.id) }
 
-            // Synchronously warm the very first swipe card + first row of thumbnails into RAM
-            for item in swipeQueue.prefix(2) {
-                _ = cache.loadDiskImageSync(for: item.id, tier: .preview)
-                _ = cache.loadDiskImageSync(for: item.id, tier: .thumbnail)
-            }
-            for item in galleryPhotos.prefix(16) {
-                _ = cache.loadDiskImageSync(for: item.id, tier: .thumbnail)
+                // Synchronously warm the very first swipe card + first row of thumbnails into RAM
+                for item in swipeQueue.prefix(2) {
+                    _ = cache.loadDiskImageSync(for: item.id, tier: .preview)
+                    _ = cache.loadDiskImageSync(for: item.id, tier: .thumbnail)
+                }
+                for item in galleryPhotos.prefix(16) {
+                    _ = cache.loadDiskImageSync(for: item.id, tier: .thumbnail)
+                }
             }
         }
 
         // Phase 2: Prepare full PhotoKit chronological fetch result and reconcile / top up deck
         await refreshLibraryAndWarmAhead(forceReshuffle: false)
         applyDemoLaunchHooksIfNeeded()
+
+        Task { @MainActor [weak self] in
+            await self?.refreshCatalogIfNeeded(force: false)
+        }
     }
 
     func requestPhotoAccess() async {
@@ -248,6 +308,7 @@ final class PhotoReviewController: ObservableObject {
         authorizationState = updated
         if updated.canReadPhotos {
             await refreshLibraryAndWarmAhead(forceReshuffle: false)
+            await refreshCatalogIfNeeded(force: true)
         }
     }
 
@@ -257,6 +318,7 @@ final class PhotoReviewController: ObservableObject {
         authorizationState = latest
         if latest.canReadPhotos && swipeQueue.isEmpty && galleryPhotos.isEmpty {
             await refreshLibraryAndWarmAhead(forceReshuffle: false)
+            await refreshCatalogIfNeeded(force: true)
         }
     }
 
@@ -266,14 +328,16 @@ final class PhotoReviewController: ObservableObject {
             isPreparingLibrary = true
         }
 
-        let total = await backend.prepareLibrary()
-        totalLibraryCount = total
+        let prep = await backend.prepareLibrary(filter: activeFilter)
+        unfilteredLibraryCount = prep.unfilteredCount
+        totalLibraryCount = prep.filteredCount
         isPreparingLibrary = false
 
-        guard total > 0 else {
+        guard prep.unfilteredCount > 0 else {
             swipeQueue = []
             galleryPhotos = []
             pendingDeleteItems = []
+            pendingMatchingDeleteCount = 0
             activeInlineNeighbors = []
             return
         }
@@ -282,6 +346,19 @@ final class PhotoReviewController: ObservableObject {
         if !pendingDeleteItems.isEmpty {
             pendingDeleteItems = backend.items(forIDs: pendingDeleteItems.map(\.id))
         }
+        recomputePendingMatchingDeleteCount()
+
+        guard prep.filteredCount > 0 else {
+            inspectedTimelineNeighbor = nil
+            swipeQueue = []
+            galleryPhotos = []
+            selectedIDs.removeAll()
+            zoomedPhoto = nil
+            activeInlineNeighbors = []
+            persistAndWarmAheadInBackground()
+            return
+        }
+
         let queuedDeleteIDs = pendingDeleteIDSet
 
         if forceReshuffle {
@@ -291,12 +368,14 @@ final class PhotoReviewController: ObservableObject {
             selectedIDs.removeAll()
         } else {
             if !swipeQueue.isEmpty {
+                let matchingSwipe = backend.matchingFilteredIDs(from: swipeQueue.map(\.id))
                 swipeQueue = backend.items(forIDs: swipeQueue.map(\.id))
-                    .filter { !queuedDeleteIDs.contains($0.id) }
+                    .filter { matchingSwipe.contains($0.id) && !queuedDeleteIDs.contains($0.id) }
             }
             if !galleryPhotos.isEmpty {
+                let matchingGallery = backend.matchingFilteredIDs(from: galleryPhotos.map(\.id))
                 galleryPhotos = backend.items(forIDs: galleryPhotos.map(\.id))
-                    .filter { !queuedDeleteIDs.contains($0.id) }
+                    .filter { matchingGallery.contains($0.id) && !queuedDeleteIDs.contains($0.id) }
             }
         }
 
@@ -304,6 +383,124 @@ final class PhotoReviewController: ObservableObject {
         topUpGalleryIfNeeded(minimumCount: min(effectiveLibraryCount, Self.galleryBatchSize))
         refreshInlineTimelineNeighbors()
         persistAndWarmAheadInBackground()
+    }
+
+    // MARK: - Library Filtering & Catalog
+
+    func applyQuickPreset(_ preset: PhotoFilterQuickPreset) async {
+        await applyFilter(preset.filter, announce: true)
+    }
+
+    func applyFilter(_ newFilter: PhotoLibraryFilter, announce: Bool = false) async {
+        guard newFilter != activeFilter || (totalLibraryCount == 0 && unfilteredLibraryCount > 0) else {
+            return
+        }
+        activeFilter = newFilter
+        persistActiveFilter()
+
+        filterGeneration &+= 1
+        let generation = filterGeneration
+
+        inspectedTimelineNeighbor = nil
+        selectedIDs.removeAll()
+        isSelecting = false
+        zoomedPhoto = nil
+        isApplyingFilter = true
+
+        let filteredCount = await backend.applyFilter(newFilter)
+        guard generation == filterGeneration else { return }
+
+        totalLibraryCount = filteredCount
+        unfilteredLibraryCount = backend.totalPhotoCount()
+        isApplyingFilter = false
+        recomputePendingMatchingDeleteCount()
+
+        swipeQueue = []
+        galleryPhotos = []
+
+        if effectiveLibraryCount > 0 {
+            topUpSwipeQueueIfNeeded()
+            topUpGalleryIfNeeded(minimumCount: min(effectiveLibraryCount, Self.galleryBatchSize))
+        }
+        refreshInlineTimelineNeighbors()
+        persistAndWarmAheadInBackground()
+
+        if announce {
+            let label = activeFilterCompactLabel
+            showBanner("Filter: \(label) (\(effectiveLibraryCount.formatted()))")
+        }
+    }
+
+    func setFilterTagState(_ state: FilterCriterionState, for tag: PhotoFilterTag) async {
+        var updated = activeFilter
+        updated.setState(state, for: tag)
+        await applyFilter(updated, announce: false)
+    }
+
+    func setFilterAlbumState(_ state: FilterCriterionState, forAlbumID albumID: String) async {
+        var updated = activeFilter
+        updated.setState(state, forAlbumID: albumID)
+        await applyFilter(updated, announce: false)
+    }
+
+    func setFilterIncludeMatchMode(_ matchMode: FilterIncludeMatchMode) async {
+        var updated = activeFilter
+        updated.includeMatchMode = matchMode
+        await applyFilter(updated, announce: false)
+    }
+
+    func resetFilter() async {
+        await applyFilter(.allPhotos, announce: true)
+    }
+
+    func saveCurrentFilter(named rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !activeFilter.isUnfiltered else { return }
+        if let idx = savedFilters.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            savedFilters[idx].name = trimmed
+            savedFilters[idx].filter = activeFilter
+        } else {
+            savedFilters.append(SavedPhotoFilter(name: trimmed, filter: activeFilter))
+        }
+        persistSavedFilters()
+        showBanner("Saved filter \"\(trimmed)\"")
+    }
+
+    func deleteSavedFilter(id: UUID) {
+        savedFilters.removeAll { $0.id == id }
+        persistSavedFilters()
+    }
+
+    func refreshCatalogIfNeeded(force: Bool = false) async {
+        guard authorizationState.canReadPhotos else { return }
+        if hasLoadedCatalog && !force { return }
+        isLoadingCatalog = true
+        let fetched = await backend.fetchCatalog()
+        catalog = fetched
+        hasLoadedCatalog = true
+        isLoadingCatalog = false
+    }
+
+    private func persistActiveFilter() {
+        guard let userDefaults else { return }
+        if let encoded = try? JSONEncoder().encode(activeFilter) {
+            userDefaults.set(encoded, forKey: Self.activeFilterDefaultsKey)
+        }
+    }
+
+    private func persistSavedFilters() {
+        guard let userDefaults else { return }
+        if let encoded = try? JSONEncoder().encode(savedFilters) {
+            userDefaults.set(encoded, forKey: Self.savedFiltersDefaultsKey)
+        }
+    }
+
+    private func recomputePendingMatchingDeleteCount() {
+        guard !pendingDeleteItems.isEmpty else {
+            pendingMatchingDeleteCount = 0
+            return
+        }
+        pendingMatchingDeleteCount = backend.matchingFilteredIDs(from: pendingDeleteItems.map(\.id)).count
     }
 
     private func applyDemoLaunchHooksIfNeeded() {
@@ -320,6 +517,7 @@ final class PhotoReviewController: ObservableObject {
                 let removedSet = Set(removed.map(\.id))
                 galleryPhotos.removeAll { removedSet.contains($0.id) }
                 pendingDeleteItems = removed
+                recomputePendingMatchingDeleteCount()
                 refreshInlineTimelineNeighbors()
             }
         }
@@ -571,6 +769,7 @@ final class PhotoReviewController: ObservableObject {
         for item in items where !existingPending.contains(item.id) {
             pendingDeleteItems.append(item)
         }
+        recomputePendingMatchingDeleteCount()
 
         topUpSwipeQueueIfNeeded()
         topUpGalleryIfNeeded(minimumCount: min(effectiveLibraryCount, Self.galleryBatchSize))
@@ -592,13 +791,16 @@ final class PhotoReviewController: ObservableObject {
         let batch = pendingDeleteItems
         let batchIDs = batch.map(\.id)
         let batchIDSet = Set(batchIDs)
+        let matchingInBatch = backend.matchingFilteredIDs(from: batchIDs).count
 
         do {
             let committed = try await backend.deleteAssets(ids: batchIDs)
             if committed {
                 pendingDeleteItems.removeAll { batchIDSet.contains($0.id) }
+                recomputePendingMatchingDeleteCount()
                 deletedSessionCount += batch.count
-                totalLibraryCount = max(0, totalLibraryCount - batch.count)
+                unfilteredLibraryCount = max(0, unfilteredLibraryCount - batch.count)
+                totalLibraryCount = max(0, totalLibraryCount - matchingInBatch)
                 cache.removeCachedAssets(ids: batchIDs)
                 topUpSwipeQueueIfNeeded()
                 topUpGalleryIfNeeded(minimumCount: min(effectiveLibraryCount, Self.galleryBatchSize))
@@ -634,15 +836,20 @@ final class PhotoReviewController: ObservableObject {
     /// Restores the most recently queued photo back onto the front of the deck before the batch flushes.
     func undoLastPendingDelete() {
         guard let restored = pendingDeleteItems.popLast() else { return }
+        recomputePendingMatchingDeleteCount()
         inspectedTimelineNeighbor = nil
-        if !swipeQueue.contains(where: { $0.id == restored.id }) {
-            swipeQueue.insert(restored, at: 0)
-        }
-        if !galleryPhotos.contains(where: { $0.id == restored.id }) {
-            galleryPhotos.insert(restored, at: 0)
-        }
-        if mode == .gallery && zoomedPhoto != nil {
-            zoomedPhoto = restored
+        let matchesActiveFilter = activeFilter.isUnfiltered
+            || backend.matchingFilteredIDs(from: [restored.id]).contains(restored.id)
+        if matchesActiveFilter {
+            if !swipeQueue.contains(where: { $0.id == restored.id }) {
+                swipeQueue.insert(restored, at: 0)
+            }
+            if !galleryPhotos.contains(where: { $0.id == restored.id }) {
+                galleryPhotos.insert(restored, at: 0)
+            }
+            if mode == .gallery && zoomedPhoto != nil {
+                zoomedPhoto = restored
+            }
         }
         refreshInlineTimelineNeighbors(for: zoomedPhoto ?? currentSwipePhoto)
         persistAndWarmAheadInBackground()
@@ -659,21 +866,27 @@ final class PhotoReviewController: ObservableObject {
         let explicitIDSet = Set(items.map(\.id))
         guard !combinedIDs.isEmpty else { return }
 
+        let matchingInCombined = backend.matchingFilteredIDs(from: combinedIDs).count
+
         let previousSwipe = swipeQueue
         let previousGallery = galleryPhotos
         let previousSelected = selectedIDs
         let previousZoomed = zoomedPhoto
         let previousTotal = totalLibraryCount
+        let previousUnfiltered = unfilteredLibraryCount
         let previousPending = pendingDeleteItems
+        let previousPendingMatching = pendingMatchingDeleteCount
 
         swipeQueue.removeAll { explicitIDSet.contains($0.id) }
         galleryPhotos.removeAll { explicitIDSet.contains($0.id) }
         selectedIDs.subtract(explicitIDSet)
         pendingDeleteItems.removeAll()
+        pendingMatchingDeleteCount = 0
         if origin == .galleryMultiSelect && selectedIDs.isEmpty {
             isSelecting = false
         }
-        totalLibraryCount = max(0, totalLibraryCount - combinedItems.count)
+        unfilteredLibraryCount = max(0, unfilteredLibraryCount - combinedItems.count)
+        totalLibraryCount = max(0, totalLibraryCount - matchingInCombined)
         refreshInlineTimelineNeighbors(for: zoomedPhoto ?? currentSwipePhoto)
 
         do {
@@ -691,7 +904,9 @@ final class PhotoReviewController: ObservableObject {
                 selectedIDs = previousSelected
                 zoomedPhoto = previousZoomed
                 totalLibraryCount = previousTotal
+                unfilteredLibraryCount = previousUnfiltered
                 pendingDeleteItems = previousPending
+                pendingMatchingDeleteCount = previousPendingMatching
                 refreshInlineTimelineNeighbors(for: zoomedPhoto ?? currentSwipePhoto)
                 showBanner("Deletion cancelled")
             }
@@ -701,7 +916,9 @@ final class PhotoReviewController: ObservableObject {
             selectedIDs = previousSelected
             zoomedPhoto = previousZoomed
             totalLibraryCount = previousTotal
+            unfilteredLibraryCount = previousUnfiltered
             pendingDeleteItems = previousPending
+            pendingMatchingDeleteCount = previousPendingMatching
             refreshInlineTimelineNeighbors(for: zoomedPhoto ?? currentSwipePhoto)
             showBanner("Could not delete photos")
         }
@@ -838,6 +1055,7 @@ final class PhotoReviewController: ObservableObject {
 
         let deck = PersistedWarmDeck(
             savedAt: Date(),
+            filter: activeFilter,
             swipeItems: swipeQueue,
             galleryItems: galleryPhotos,
             reviewedIDs: reviewedIDs,
@@ -866,19 +1084,38 @@ final class PhotoReviewController: ObservableObject {
     }
 
     private func reconcileWithExternalLibraryChange() {
-        let newTotal = backend.totalPhotoCount()
-        totalLibraryCount = newTotal
+        unfilteredLibraryCount = backend.totalPhotoCount()
+        if activeFilter.isUnfiltered {
+            totalLibraryCount = unfilteredLibraryCount
+            reconcileActiveQueuesWithCurrentPool()
+        } else {
+            let filterSnapshot = activeFilter
+            Task { @MainActor [weak self] in
+                guard let self, self.activeFilter == filterSnapshot else { return }
+                let updatedCount = await self.backend.applyFilter(filterSnapshot)
+                guard self.activeFilter == filterSnapshot else { return }
+                self.unfilteredLibraryCount = self.backend.totalPhotoCount()
+                self.totalLibraryCount = updatedCount
+                self.reconcileActiveQueuesWithCurrentPool()
+            }
+        }
+    }
+
+    private func reconcileActiveQueuesWithCurrentPool() {
         if !pendingDeleteItems.isEmpty {
             pendingDeleteItems = backend.items(forIDs: pendingDeleteItems.map(\.id))
         }
+        recomputePendingMatchingDeleteCount()
         let pendingIDs = pendingDeleteIDSet
         if !swipeQueue.isEmpty {
+            let matchingSwipe = backend.matchingFilteredIDs(from: swipeQueue.map(\.id))
             swipeQueue = backend.items(forIDs: swipeQueue.map(\.id))
-                .filter { !pendingIDs.contains($0.id) }
+                .filter { matchingSwipe.contains($0.id) && !pendingIDs.contains($0.id) }
         }
         if !galleryPhotos.isEmpty {
+            let matchingGallery = backend.matchingFilteredIDs(from: galleryPhotos.map(\.id))
             galleryPhotos = backend.items(forIDs: galleryPhotos.map(\.id))
-                .filter { !pendingIDs.contains($0.id) }
+                .filter { matchingGallery.contains($0.id) && !pendingIDs.contains($0.id) }
         }
         let validGalleryIDs = Set(galleryPhotos.map(\.id))
         selectedIDs = selectedIDs.intersection(validGalleryIDs)

@@ -84,8 +84,8 @@ struct SwipeReviewView: View {
                         chromeOverlay(anchor: activeAnchor, displayed: displayed)
                             .transition(.opacity)
                     }
-                } else if controller.isPreparingLibrary {
-                    ProgressView("Loading Photo Library…")
+                } else if controller.isPreparingLibrary || controller.isApplyingFilter {
+                    ProgressView(controller.isApplyingFilter ? "Applying Filter…" : "Loading Photo Library…")
                         .tint(.white)
                         .foregroundStyle(.white.opacity(0.8))
                 } else {
@@ -401,18 +401,57 @@ struct SwipeReviewView: View {
     }
 
     private var emptyLibraryState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "photo.on.rectangle.angled")
+        let isFiltered = !controller.activeFilter.isUnfiltered
+
+        return VStack(spacing: 14) {
+            Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle" : "photo.on.rectangle.angled")
                 .font(.system(size: 46, weight: .light))
                 .foregroundStyle(.white.opacity(0.6))
-            Text("No Photos to Review")
+            Text(isFiltered ? "No Matching Photos" : "No Photos to Review")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
-            Text("Your photo library currently has no images available.")
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.65))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 36)
+            Text(
+                isFiltered
+                    ? "No photos match \"\(controller.activeFilterSummary)\"."
+                    : "Your photo library currently has no images available."
+            )
+            .font(.subheadline)
+            .foregroundStyle(.white.opacity(0.65))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 36)
+
+            if isFiltered {
+                HStack(spacing: 10) {
+                    Button {
+                        Task {
+                            await controller.resetFilter()
+                        }
+                    } label: {
+                        Text("Show All Photos")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            controller.mode = .configure
+                        }
+                    } label: {
+                        Label("Configure", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.white.opacity(0.18), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 4)
+            }
         }
     }
 }

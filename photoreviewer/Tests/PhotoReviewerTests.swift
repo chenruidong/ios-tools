@@ -19,6 +19,10 @@ private final class MockPhotoLibraryBackend: PhotoLibraryBackend {
     var onLibraryExternalChange: (@MainActor () -> Void)?
     var auth: PhotoAuthorizationState = .authorized
     var storedItems: [PhotoItem]
+    var extraTagsByID: [String: Set<PhotoFilterTag>] = [:]
+    var albumIDsByItemID: [String: Set<String>] = [:]
+    var albums: [PhotoAlbumDescriptor] = []
+    var activeFilter: PhotoLibraryFilter = .allPhotos
     var shouldAllowDelete: Bool = true
     private(set) var deletedBatches: [[String]] = []
     private let sampleImage: UIImage
@@ -46,8 +50,57 @@ private final class MockPhotoLibraryBackend: PhotoLibraryBackend {
 
     func authorizationState() -> PhotoAuthorizationState { auth }
     func requestAuthorization() async -> PhotoAuthorizationState { auth }
-    func prepareLibrary() async -> Int { storedItems.count }
+
+    func prepareLibrary(filter: PhotoLibraryFilter) async -> LibraryPreparationResult {
+        activeFilter = filter
+        return LibraryPreparationResult(
+            unfilteredCount: storedItems.count,
+            filteredCount: filteredItems().count
+        )
+    }
+
+    func applyFilter(_ filter: PhotoLibraryFilter) async -> Int {
+        activeFilter = filter
+        return filteredItems().count
+    }
+
+    func fetchCatalog() async -> PhotoLibraryCatalog {
+        var counts: [PhotoFilterTag: Int] = [:]
+        for tag in PhotoFilterTag.allCases {
+            counts[tag] = storedItems.filter { tags(for: $0).contains(tag) }.count
+        }
+        return PhotoLibraryCatalog(albums: albums, tagCounts: counts)
+    }
+
     func totalPhotoCount() -> Int { storedItems.count }
+    func filteredPhotoCount() -> Int { filteredItems().count }
+
+    func matchingFilteredIDs(from ids: [String]) -> Set<String> {
+        let allowed = Set(filteredItems().map(\.id))
+        return Set(ids).intersection(allowed)
+    }
+
+    private func tags(for item: PhotoItem) -> Set<PhotoFilterTag> {
+        var result = extraTagsByID[item.id] ?? []
+        if item.isScreenshot { result.insert(.screenshot) }
+        if item.isFavorite { result.insert(.favorite) }
+        if item.isLivePhoto { result.insert(.livePhoto) }
+        if item.isDepthEffect { result.insert(.portrait) }
+        if item.isPanorama { result.insert(.panorama) }
+        if item.isHDR { result.insert(.hdr) }
+        if item.coordinate != nil { result.insert(.geotagged) }
+        return result
+    }
+
+    private func filteredItems() -> [PhotoItem] {
+        guard !activeFilter.isUnfiltered else { return storedItems }
+        return storedItems.filter { item in
+            activeFilter.matches(
+                tags: tags(for: item),
+                albumIDs: albumIDsByItemID[item.id] ?? []
+            )
+        }
+    }
 
     func items(forIDs ids: [String]) -> [PhotoItem] {
         let map = Dictionary(uniqueKeysWithValues: storedItems.enumerated().map { idx, item -> (String, PhotoItem) in
@@ -59,10 +112,11 @@ private final class MockPhotoLibraryBackend: PhotoLibraryBackend {
     }
 
     func sampleRandomItems(count: Int, excludingIDs: Set<String>) -> [PhotoItem] {
-        let filtered = storedItems.enumerated().compactMap { idx, item -> PhotoItem? in
+        let indexByID = Dictionary(uniqueKeysWithValues: storedItems.enumerated().map { ($0.element.id, $0.offset) })
+        let filtered = filteredItems().compactMap { item -> PhotoItem? in
             guard !excludingIDs.contains(item.id) else { return nil }
             var copy = item
-            copy.chronologicalIndex = idx
+            copy.chronologicalIndex = indexByID[item.id]
             return copy
         }
         return Array(filtered.prefix(count))
@@ -459,5 +513,159 @@ final class PhotoReviewerTests: XCTestCase {
         XCTAssertEqual(controller.pendingDeleteCount, 0)
         XCTAssertEqual(backend.deletedBatches.count, 1)
         XCTAssertEqual(backend.deletedBatches[0].count, 4)
+    }
+
+    func testPhotoLibraryFilterInvariantsPresetsAndCombinations() throws {
+        // Default presets match bijectively
+        XCTAssertEqual(PhotoLibraryFilter.allPhotos.matchedQuickPreset, .allPhotos)
+        XCTAssertEqual(PhotoLibraryFilter.screenshotsOnly.matchedQuickPreset, .screenshotsOnly)
+        XCTAssertEqual(PhotoLibraryFilter.excludeScreenshots.matchedQuickPreset, .excludeScreenshots)
+        XCTAssertTrue(PhotoLibraryFilter.allPhotos.isUnfiltered)
+        XCTAssertFalse(PhotoLibraryFilter.screenshotsOnly.isCustom)
+        XCTAssertFalse(PhotoLibraryFilter.excludeScreenshots.isCustom)
+
+        // Setting include clears exclude and vice versa (disjoint invariant)
+        var filter = PhotoLibraryFilter.allPhotos
+        filter.setState(.include, for: .screenshot)
+        XCTAssertEqual(filter.state(for: .screenshot), .include)
+        filter.setState(.exclude, for: .screenshot)
+        XCTAssertEqual(filter.state(for: .screenshot), .exclude)
+        XCTAssertFalse(filter.includedTags.contains(.screenshot))
+
+        // Init normalizes contradictory inputs (exclude wins)
+        let normalized = PhotoLibraryFilter(
+            includedTags: [.screenshot, .favorite],
+            excludedTags: [.screenshot],
+            includedAlbumIDs: ["a1", "a2"],
+            excludedAlbumIDs: ["a2"]
+        )
+        XCTAssertEqual(normalized.includedTags, [.favorite])
+        XCTAssertEqual(normalized.excludedTags, [.screenshot])
+        XCTAssertEqual(normalized.includedAlbumIDs, ["a1"])
+        XCTAssertEqual(normalized.excludedAlbumIDs, ["a2"])
+        XCTAssertTrue(normalized.isCustom)
+
+        // Match Any vs Match All with exclusions always winning
+        var anyFilter = PhotoLibraryFilter(
+            includedTags: [.favorite],
+            excludedTags: [.screenshot],
+            includedAlbumIDs: ["album-travel"],
+            includeMatchMode: .any
+        )
+        XCTAssertTrue(anyFilter.matches(tags: [.favorite], albumIDs: []))
+        XCTAssertTrue(anyFilter.matches(tags: [.hdr], albumIDs: ["album-travel"]))
+        XCTAssertFalse(anyFilter.matches(tags: [.favorite, .screenshot], albumIDs: ["album-travel"]))
+        XCTAssertFalse(anyFilter.matches(tags: [.hdr], albumIDs: []))
+
+        anyFilter.includeMatchMode = .all
+        XCTAssertFalse(anyFilter.matches(tags: [.favorite], albumIDs: []))
+        XCTAssertFalse(anyFilter.matches(tags: [.hdr], albumIDs: ["album-travel"]))
+        XCTAssertTrue(anyFilter.matches(tags: [.favorite, .hdr], albumIDs: ["album-travel"]))
+        XCTAssertFalse(anyFilter.matches(tags: [.favorite, .screenshot], albumIDs: ["album-travel"]))
+
+        // Round-trip Codable
+        let encoded = try JSONEncoder().encode(anyFilter)
+        let decoded = try JSONDecoder().decode(PhotoLibraryFilter.self, from: encoded)
+        XCTAssertEqual(decoded, anyFilter)
+    }
+
+    @MainActor
+    func testControllerScreenshotAndCustomFiltersWithPendingDeletesAndPersistence() async throws {
+        let suiteName = "PhotoReviewerFilterTest-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent(suiteName, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let backend = MockPhotoLibraryBackend(count: 6)
+        // Configure:
+        // asset-0: screenshot + album-receipts
+        // asset-1: screenshot + album-travel
+        // asset-2: favorite + album-travel
+        // asset-3: normal photo + album-travel
+        // asset-4: selfie + album-family
+        // asset-5: favorite + normal
+        backend.storedItems[0].badges = [.screenshot]
+        backend.storedItems[1].badges = [.screenshot]
+        backend.storedItems[2].badges = [.favorite, .hdr]
+        backend.storedItems[3].badges = [.hdr]
+        backend.storedItems[4].badges = [.livePhoto]
+        backend.storedItems[5].badges = [.favorite]
+        backend.extraTagsByID["asset-4"] = [.selfie]
+        backend.albumIDsByItemID = [
+            "asset-0": ["album-receipts"],
+            "asset-1": ["album-travel"],
+            "asset-2": ["album-travel"],
+            "asset-3": ["album-travel"],
+            "asset-4": ["album-family"],
+        ]
+        backend.albums = [
+            PhotoAlbumDescriptor(id: "album-travel", title: "Travel", kind: .userAlbum, estimatedPhotoCount: 3),
+            PhotoAlbumDescriptor(id: "album-receipts", title: "Receipts", kind: .userAlbum, estimatedPhotoCount: 1),
+            PhotoAlbumDescriptor(id: "album-family", title: "Family", kind: .sharedAlbum, estimatedPhotoCount: 1),
+        ]
+
+        let cache = BackgroundPhotoCache(directoryURL: tempDir)
+        let resolver = LocationResolver(cache: cache)
+        let controller = PhotoReviewController(
+            backend: backend,
+            cache: cache,
+            locationResolver: resolver,
+            launchConfig: LaunchConfiguration(isDemo: false),
+            userDefaults: defaults
+        )
+
+        await controller.bootIfNeeded()
+        XCTAssertEqual(controller.unfilteredLibraryCount, 6)
+        XCTAssertEqual(controller.effectiveLibraryCount, 6)
+
+        // 1. Switch to Screenshots Only -> exactly 2 screenshots
+        await controller.applyQuickPreset(.screenshotsOnly)
+        XCTAssertEqual(controller.totalLibraryCount, 2)
+        XCTAssertEqual(controller.effectiveLibraryCount, 2)
+        XCTAssertEqual(Set(controller.swipeQueue.map(\.id)), Set(["asset-0", "asset-1"]))
+
+        // Queue 1 screenshot delete (stays pending, not flushed)
+        await controller.deleteCurrentSwipePhoto()
+        XCTAssertEqual(controller.pendingDeleteCount, 1)
+        XCTAssertEqual(controller.effectiveLibraryCount, 1)
+
+        // 2. Switch to All Except Screenshots -> pending screenshot does NOT reduce non-screenshot count (4)
+        await controller.applyQuickPreset(.excludeScreenshots)
+        XCTAssertEqual(controller.totalLibraryCount, 4)
+        XCTAssertEqual(controller.effectiveLibraryCount, 4)
+        XCTAssertEqual(controller.pendingDeleteCount, 1)
+        XCTAssertEqual(Set(controller.swipeQueue.map(\.id)), Set(["asset-2", "asset-3", "asset-4", "asset-5"]))
+
+        // Undo the queued screenshot while in Exclude Screenshots -> removes pending delete without injecting screenshot into deck
+        controller.undoLastPendingDelete()
+        XCTAssertEqual(controller.pendingDeleteCount, 0)
+        XCTAssertFalse(controller.swipeQueue.contains(where: { $0.isScreenshot }))
+
+        // 3. Custom combination: Album "Travel" + Exclude Screenshots -> asset-2 and asset-3
+        await controller.setFilterAlbumState(.include, forAlbumID: "album-travel")
+        XCTAssertEqual(Set(controller.swipeQueue.map(\.id)), Set(["asset-2", "asset-3"]))
+
+        // 4. Add Include Favorite + Match All -> only asset-2
+        await controller.setFilterTagState(.include, for: .favorite)
+        await controller.setFilterIncludeMatchMode(.all)
+        XCTAssertEqual(controller.swipeQueue.map(\.id), ["asset-2"])
+
+        // 5. Save custom filter and verify both activeFilter and savedFilters persist across controller relaunch
+        controller.saveCurrentFilter(named: "Best Travel")
+        XCTAssertEqual(controller.savedFilters.count, 1)
+        XCTAssertEqual(controller.activeFilterCompactLabel, "Best Travel")
+
+        let relaunched = PhotoReviewController(
+            backend: backend,
+            cache: cache,
+            locationResolver: resolver,
+            launchConfig: LaunchConfiguration(isDemo: false),
+            userDefaults: defaults
+        )
+        XCTAssertEqual(relaunched.activeFilter, controller.activeFilter)
+        XCTAssertEqual(relaunched.savedFilters.map(\.name), ["Best Travel"])
     }
 }

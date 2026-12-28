@@ -99,7 +99,7 @@ struct LibraryTimelineSheet: View {
     }
 
     private var canExpandRange: Bool {
-        controller.totalLibraryCount > timelineItems.count && radius < 300
+        controller.unfilteredLibraryCount > timelineItems.count && radius < 300
     }
 
     private func reloadTimeline() {

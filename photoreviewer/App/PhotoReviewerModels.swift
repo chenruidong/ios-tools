@@ -4,6 +4,7 @@ import Foundation
 enum ReviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case swipe
     case gallery
+    case configure
 
     var id: String { rawValue }
 
@@ -11,6 +12,7 @@ enum ReviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .swipe: return "Swipe"
         case .gallery: return "Gallery"
+        case .configure: return "Configure"
         }
     }
 
@@ -18,6 +20,7 @@ enum ReviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .swipe: return "rectangle.portrait.on.rectangle.portrait.angled"
         case .gallery: return "square.grid.3x3.fill"
+        case .configure: return "slider.horizontal.3"
         }
     }
 }

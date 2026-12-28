@@ -11,13 +11,22 @@ enum PhotoImageSpec: Sendable {
     case fullResolution
 }
 
+struct LibraryPreparationResult: Equatable, Sendable {
+    let unfilteredCount: Int
+    let filteredCount: Int
+}
+
 protocol PhotoLibraryBackend: AnyObject {
     var onLibraryExternalChange: (@MainActor () -> Void)? { get set }
 
     func authorizationState() -> PhotoAuthorizationState
     func requestAuthorization() async -> PhotoAuthorizationState
-    func prepareLibrary() async -> Int
+    func prepareLibrary(filter: PhotoLibraryFilter) async -> LibraryPreparationResult
+    func applyFilter(_ filter: PhotoLibraryFilter) async -> Int
+    func fetchCatalog() async -> PhotoLibraryCatalog
     func totalPhotoCount() -> Int
+    func filteredPhotoCount() -> Int
+    func matchingFilteredIDs(from ids: [String]) -> Set<String>
 
     func items(forIDs ids: [String]) -> [PhotoItem]
     func sampleRandomItems(count: Int, excludingIDs: Set<String>) -> [PhotoItem]
@@ -43,11 +52,27 @@ protocol PhotoLibraryBackend: AnyObject {
 // MARK: - Live Apple Photos Backend
 
 final class SystemPhotoLibraryBackend: NSObject, PhotoLibraryBackend, PHPhotoLibraryChangeObserver {
+    private enum FilteredAssetPool {
+        case fetchResult(PHFetchResult<PHAsset>, excludedIDs: Set<String>, exactCount: Int)
+        case explicitAssets([PHAsset])
+
+        var count: Int {
+            switch self {
+            case let .fetchResult(_, _, exactCount):
+                return exactCount
+            case let .explicitAssets(assets):
+                return assets.count
+            }
+        }
+    }
+
     var onLibraryExternalChange: (@MainActor () -> Void)?
 
     private let lock = NSLock()
     private let cachingManager = PHCachingImageManager()
     private var chronologicalFetch: PHFetchResult<PHAsset>?
+    private var activeFilter: PhotoLibraryFilter = .allPhotos
+    private var filteredPool: FilteredAssetPool?
     private var preheatedPreviewAssets: [PHAsset] = []
     private var preheatedPreviewSize: CGSize = .zero
     private var preheatedThumbAssets: [PHAsset] = []
@@ -89,7 +114,41 @@ final class SystemPhotoLibraryBackend: NSObject, PhotoLibraryBackend, PHPhotoLib
         }
     }
 
-    func prepareLibrary() async -> Int {
+    func prepareLibrary(filter: PhotoLibraryFilter) async -> LibraryPreparationResult {
+        guard authorizationState().canReadPhotos else {
+            return LibraryPreparationResult(unfilteredCount: 0, filteredCount: 0)
+        }
+        startObservingIfNeeded()
+
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: LibraryPreparationResult(unfilteredCount: 0, filteredCount: 0))
+                    return
+                }
+                let options = PHFetchOptions()
+                options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+                options.includeHiddenAssets = false
+                options.includeAllBurstAssets = false
+                let fetched = PHAsset.fetchAssets(with: .image, options: options)
+                let pool = self.buildFilteredPool(for: filter, chronologicalFetch: fetched)
+
+                self.lock.lock()
+                self.chronologicalFetch = fetched
+                self.activeFilter = filter
+                self.filteredPool = pool
+                let result = LibraryPreparationResult(
+                    unfilteredCount: fetched.count,
+                    filteredCount: pool.count
+                )
+                self.lock.unlock()
+
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    func applyFilter(_ filter: PhotoLibraryFilter) async -> Int {
         guard authorizationState().canReadPhotos else { return 0 }
         startObservingIfNeeded()
 
@@ -99,18 +158,97 @@ final class SystemPhotoLibraryBackend: NSObject, PhotoLibraryBackend, PHPhotoLib
                     continuation.resume(returning: 0)
                     return
                 }
-                let options = PHFetchOptions()
-                options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
-                options.includeHiddenAssets = false
-                options.includeAllBurstAssets = false
-                let fetched = PHAsset.fetchAssets(with: .image, options: options)
+                self.lock.lock()
+                let existingChrono = self.chronologicalFetch
+                self.lock.unlock()
+
+                let chrono: PHFetchResult<PHAsset>
+                if let existingChrono {
+                    chrono = existingChrono
+                } else {
+                    let options = PHFetchOptions()
+                    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+                    options.includeHiddenAssets = false
+                    options.includeAllBurstAssets = false
+                    chrono = PHAsset.fetchAssets(with: .image, options: options)
+                }
+
+                let pool = self.buildFilteredPool(for: filter, chronologicalFetch: chrono)
 
                 self.lock.lock()
-                self.chronologicalFetch = fetched
-                let count = fetched.count
+                self.chronologicalFetch = chrono
+                self.activeFilter = filter
+                self.filteredPool = pool
+                let count = pool.count
                 self.lock.unlock()
 
                 continuation.resume(returning: count)
+            }
+        }
+    }
+
+    func fetchCatalog() async -> PhotoLibraryCatalog {
+        guard authorizationState().canReadPhotos else { return PhotoLibraryCatalog() }
+
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let imageOptions = Self.makeImageFetchOptions(extraPredicates: [], sorted: false)
+                var albums: [PhotoAlbumDescriptor] = []
+                var seenAlbumIDs = Set<String>()
+
+                func collectAlbums(
+                    subtype: PHAssetCollectionSubtype,
+                    kind: PhotoAlbumKind
+                ) {
+                    let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: subtype, options: nil)
+                    collections.enumerateObjects { collection, _, _ in
+                        guard seenAlbumIDs.insert(collection.localIdentifier).inserted else { return }
+                        let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !title.isEmpty else { return }
+                        let count = PHAsset.fetchAssets(in: collection, options: imageOptions).count
+                        guard count > 0 else { return }
+                        albums.append(
+                            PhotoAlbumDescriptor(
+                                id: collection.localIdentifier,
+                                title: title,
+                                kind: kind,
+                                estimatedPhotoCount: count
+                            )
+                        )
+                    }
+                }
+
+                collectAlbums(subtype: .albumRegular, kind: .userAlbum)
+                collectAlbums(subtype: .albumSyncedAlbum, kind: .userAlbum)
+                collectAlbums(subtype: .albumImported, kind: .userAlbum)
+                collectAlbums(subtype: .albumCloudShared, kind: .sharedAlbum)
+
+                albums.sort { lhs, rhs in
+                    if lhs.kind != rhs.kind {
+                        return lhs.kind == .userAlbum
+                    }
+                    return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                }
+
+                var tagCounts: [PhotoFilterTag: Int] = [:]
+                for tag in PhotoFilterTag.allCases {
+                    if let smartSubtype = tag.smartAlbumSubtype {
+                        if let smartAlbum = PHAssetCollection.fetchAssetCollections(
+                            with: .smartAlbum,
+                            subtype: smartSubtype,
+                            options: nil
+                        ).firstObject {
+                            tagCounts[tag] = PHAsset.fetchAssets(in: smartAlbum, options: imageOptions).count
+                        } else {
+                            tagCounts[tag] = 0
+                        }
+                    } else if let pred = Self.nativeTagPredicate(for: tag, include: true) {
+                        let opts = Self.makeImageFetchOptions(extraPredicates: [pred], sorted: false)
+                        tagCounts[tag] = PHAsset.fetchAssets(with: .image, options: opts).count
+                    }
+                }
+
+                continuation.resume(returning: PhotoLibraryCatalog(albums: albums, tagCounts: tagCounts))
             }
         }
     }
@@ -131,6 +269,18 @@ final class SystemPhotoLibraryBackend: NSObject, PhotoLibraryBackend, PHPhotoLib
             chronologicalFetch = details.fetchResultAfterChanges
             didMutate = true
         }
+        if case let .fetchResult(fetch, excludedIDs, _) = filteredPool,
+           let details = changeInstance.changeDetails(for: fetch) {
+            let updated = details.fetchResultAfterChanges
+            if excludedIDs.isEmpty {
+                filteredPool = .fetchResult(updated, excludedIDs: [], exactCount: updated.count)
+            } else {
+                // Keep approximate count until controller reconciles asynchronously
+                let approx = max(0, updated.count - min(updated.count, excludedIDs.count))
+                filteredPool = .fetchResult(updated, excludedIDs: excludedIDs, exactCount: approx)
+            }
+            didMutate = true
+        }
         lock.unlock()
 
         if didMutate {
@@ -146,14 +296,50 @@ final class SystemPhotoLibraryBackend: NSObject, PhotoLibraryBackend, PHPhotoLib
         return chronologicalFetch?.count ?? 0
     }
 
+    func filteredPhotoCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return filteredPool?.count ?? chronologicalFetch?.count ?? 0
+    }
+
+    func matchingFilteredIDs(from ids: [String]) -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        lock.lock()
+        let filter = activeFilter
+        let pool = filteredPool
+        lock.unlock()
+
+        if filter.isUnfiltered {
+            let existing = Set(items(forIDs: ids).map(\.id))
+            return existing
+        }
+
+        switch pool {
+        case let .explicitAssets(assets):
+            let allowed = Set(assets.map(\.localIdentifier))
+            return Set(ids).intersection(allowed)
+        case let .fetchResult(fetch, excludedIDs, _):
+            let candidates = ids.filter { !excludedIDs.contains($0) }
+            guard !candidates.isEmpty else { return [] }
+            let fetched = Self.fetchAssetsInChunks(localIdentifiers: candidates, options: nil)
+            var matched = Set<String>()
+            for asset in fetched where fetch.index(of: asset) != NSNotFound {
+                matched.insert(asset.localIdentifier)
+            }
+            return matched
+        case nil:
+            return []
+        }
+    }
+
     func items(forIDs ids: [String]) -> [PhotoItem] {
         guard !ids.isEmpty, authorizationState().canReadPhotos else { return [] }
-        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        guard fetched.count > 0 else { return [] }
+        let fetchedAssets = Self.fetchAssetsInChunks(localIdentifiers: ids, options: nil)
+        guard !fetchedAssets.isEmpty else { return [] }
 
         var byID: [String: PHAsset] = [:]
-        byID.reserveCapacity(fetched.count)
-        fetched.enumerateObjects { asset, _, _ in
+        byID.reserveCapacity(fetchedAssets.count)
+        for asset in fetchedAssets {
             byID[asset.localIdentifier] = asset
         }
 
@@ -166,47 +352,377 @@ final class SystemPhotoLibraryBackend: NSObject, PhotoLibraryBackend, PHPhotoLib
 
     func sampleRandomItems(count: Int, excludingIDs: Set<String>) -> [PhotoItem] {
         lock.lock()
-        let fetch = chronologicalFetch
+        let pool = filteredPool ?? chronologicalFetch.map { .fetchResult($0, excludedIDs: [], exactCount: $0.count) }
         lock.unlock()
 
-        guard let fetch, fetch.count > 0, count > 0 else { return [] }
-        let total = fetch.count
+        guard let pool, count > 0 else { return [] }
 
-        // Use fast rejection sampling on PHFetchResult indices so we only fault the chosen assets
-        var rng = SystemRandomNumberGenerator()
-        var pickedIndices = Set<Int>()
-        var results: [PhotoItem] = []
-        results.reserveCapacity(min(count, total))
+        switch pool {
+        case let .fetchResult(fetch, poolExcludedIDs, _):
+            let total = fetch.count
+            guard total > 0 else { return [] }
+            let combinedExcluded = poolExcludedIDs.isEmpty ? excludingIDs : excludingIDs.union(poolExcludedIDs)
 
-        let maxFastAttempts = max(count * 8, 64)
-        var attempts = 0
-        while results.count < count && attempts < maxFastAttempts && pickedIndices.count < total {
-            attempts += 1
-            let idx = Int.random(in: 0..<total, using: &rng)
-            guard pickedIndices.insert(idx).inserted else { continue }
-            let asset = fetch.object(at: idx)
-            if !excludingIDs.contains(asset.localIdentifier) {
-                results.append(Self.makePhotoItem(from: asset, chronologicalIndex: idx))
-            }
-        }
+            // Use fast rejection sampling on PHFetchResult indices so we only fault the chosen assets
+            var rng = SystemRandomNumberGenerator()
+            var pickedIndices = Set<Int>()
+            var results: [PhotoItem] = []
+            results.reserveCapacity(min(count, total))
 
-        // Fallback linear scan only when library is small or nearly every photo is in excludingIDs
-        if results.count < count && total <= 5_000 {
-            var remainingIndices: [Int] = []
-            for idx in 0..<total where !pickedIndices.contains(idx) {
+            let maxFastAttempts = max(count * 10, 96)
+            var attempts = 0
+            while results.count < count && attempts < maxFastAttempts && pickedIndices.count < total {
+                attempts += 1
+                let idx = Int.random(in: 0..<total, using: &rng)
+                guard pickedIndices.insert(idx).inserted else { continue }
                 let asset = fetch.object(at: idx)
-                if !excludingIDs.contains(asset.localIdentifier) {
-                    remainingIndices.append(idx)
+                if !combinedExcluded.contains(asset.localIdentifier) {
+                    let chronoIdx = resolveChronologicalIndex(for: asset, hint: nil)
+                    results.append(Self.makePhotoItem(from: asset, chronologicalIndex: chronoIdx))
                 }
             }
-            remainingIndices.shuffle(using: &rng)
-            for idx in remainingIndices.prefix(count - results.count) {
-                let asset = fetch.object(at: idx)
-                results.append(Self.makePhotoItem(from: asset, chronologicalIndex: idx))
+
+            // Fallback linear scan when pool is small or nearly every photo is in combinedExcluded
+            if results.count < count && total <= 5_000 {
+                var remainingIndices: [Int] = []
+                for idx in 0..<total where !pickedIndices.contains(idx) {
+                    let asset = fetch.object(at: idx)
+                    if !combinedExcluded.contains(asset.localIdentifier) {
+                        remainingIndices.append(idx)
+                    }
+                }
+                remainingIndices.shuffle(using: &rng)
+                for idx in remainingIndices.prefix(count - results.count) {
+                    let asset = fetch.object(at: idx)
+                    let chronoIdx = resolveChronologicalIndex(for: asset, hint: nil)
+                    results.append(Self.makePhotoItem(from: asset, chronologicalIndex: chronoIdx))
+                }
+            }
+
+            return results
+
+        case let .explicitAssets(assets):
+            let total = assets.count
+            guard total > 0 else { return [] }
+            var rng = SystemRandomNumberGenerator()
+            var pickedIndices = Set<Int>()
+            var results: [PhotoItem] = []
+            results.reserveCapacity(min(count, total))
+
+            let maxFastAttempts = max(count * 10, 96)
+            var attempts = 0
+            while results.count < count && attempts < maxFastAttempts && pickedIndices.count < total {
+                attempts += 1
+                let idx = Int.random(in: 0..<total, using: &rng)
+                guard pickedIndices.insert(idx).inserted else { continue }
+                let asset = assets[idx]
+                if !excludingIDs.contains(asset.localIdentifier) {
+                    let chronoIdx = resolveChronologicalIndex(for: asset, hint: nil)
+                    results.append(Self.makePhotoItem(from: asset, chronologicalIndex: chronoIdx))
+                }
+            }
+
+            if results.count < count {
+                var remaining: [PHAsset] = []
+                for idx in 0..<total where !pickedIndices.contains(idx) {
+                    let asset = assets[idx]
+                    if !excludingIDs.contains(asset.localIdentifier) {
+                        remaining.append(asset)
+                    }
+                }
+                remaining.shuffle(using: &rng)
+                for asset in remaining.prefix(count - results.count) {
+                    let chronoIdx = resolveChronologicalIndex(for: asset, hint: nil)
+                    results.append(Self.makePhotoItem(from: asset, chronologicalIndex: chronoIdx))
+                }
+            }
+
+            return results
+        }
+    }
+
+    // MARK: - Filter Evaluation Engine
+
+    private func buildFilteredPool(
+        for filter: PhotoLibraryFilter,
+        chronologicalFetch: PHFetchResult<PHAsset>
+    ) -> FilteredAssetPool {
+        if filter.isUnfiltered {
+            return .fetchResult(chronologicalFetch, excludedIDs: [], exactCount: chronologicalFetch.count)
+        }
+
+        let nativeIncTags = filter.includedTags.filter(\.supportsNativeFetchPredicate)
+        let nativeExcTags = filter.excludedTags.filter(\.supportsNativeFetchPredicate)
+        let smartIncTags = filter.includedTags.filter(\.requiresSmartAlbumLookup)
+        let smartExcTags = filter.excludedTags.filter(\.requiresSmartAlbumLookup)
+        let needsGeoInc = filter.includedTags.contains(.geotagged)
+        let needsGeoExc = filter.excludedTags.contains(.geotagged)
+        let incAlbums = filter.includedAlbumIDs
+        let excAlbums = filter.excludedAlbumIDs
+
+        let nativeExcPreds = nativeExcTags.compactMap { Self.nativeTagPredicate(for: $0, include: false) }
+
+        // Path 2: Pure SQLite-native predicates (Screenshots Only, No Screenshots, Favorites, Live Photos, etc.)
+        if smartIncTags.isEmpty && smartExcTags.isEmpty && incAlbums.isEmpty && excAlbums.isEmpty && !needsGeoInc && !needsGeoExc {
+            var predicates = nativeExcPreds
+            if !nativeIncTags.isEmpty {
+                let incPreds = nativeIncTags.compactMap { Self.nativeTagPredicate(for: $0, include: true) }
+                let compoundType: NSCompoundPredicate.LogicalType = (filter.includeMatchMode == .all) ? .and : .or
+                predicates.append(NSCompoundPredicate(type: compoundType, subpredicates: incPreds))
+            }
+            let opts = Self.makeImageFetchOptions(extraPredicates: predicates, sorted: false)
+            let fetched = PHAsset.fetchAssets(with: .image, options: opts)
+            return .fetchResult(fetched, excludedIDs: [], exactCount: fetched.count)
+        }
+
+        // Gather excluded asset IDs from excluded albums and smart-album-backed excluded tags
+        var excludedIDs = Set<String>()
+        if !excAlbums.isEmpty {
+            for set in Self.fetchAssetIDs(forAlbumIDs: excAlbums).values {
+                excludedIDs.formUnion(set)
+            }
+        }
+        for tag in smartExcTags {
+            excludedIDs.formUnion(Self.fetchAssetIDs(forSmartTag: tag))
+        }
+
+        // Path 3: Pure exclusions without geotagged exclusion -> O(K) exact count without full scan
+        if filter.includeRuleCount == 0 && !needsGeoExc {
+            let baseFetch: PHFetchResult<PHAsset>
+            if nativeExcPreds.isEmpty {
+                baseFetch = chronologicalFetch
+            } else {
+                let opts = Self.makeImageFetchOptions(extraPredicates: nativeExcPreds, sorted: false)
+                baseFetch = PHAsset.fetchAssets(with: .image, options: opts)
+            }
+            if excludedIDs.isEmpty {
+                return .fetchResult(baseFetch, excludedIDs: [], exactCount: baseFetch.count)
+            }
+            let overlapOptions = Self.makeImageFetchOptions(extraPredicates: nativeExcPreds, sorted: false, includeMediaTypePredicate: true)
+            let overlapCount = Self.fetchAssetsInChunks(localIdentifiers: Array(excludedIDs), options: overlapOptions).count
+            let exactCount = max(0, baseFetch.count - overlapCount)
+            return .fetchResult(baseFetch, excludedIDs: excludedIDs, exactCount: exactCount)
+        }
+
+        // Path 4A: Pure exclusions including "Exclude With Location"
+        if filter.includeRuleCount == 0 {
+            let opts = Self.makeImageFetchOptions(extraPredicates: nativeExcPreds, sorted: false)
+            let baseFetch = nativeExcPreds.isEmpty ? chronologicalFetch : PHAsset.fetchAssets(with: .image, options: opts)
+            var matches: [PHAsset] = []
+            baseFetch.enumerateObjects { asset, _, _ in
+                guard !excludedIDs.contains(asset.localIdentifier) else { return }
+                if !needsGeoExc || asset.location == nil {
+                    matches.append(asset)
+                }
+            }
+            return .explicitAssets(matches)
+        }
+
+        // Path 4B: Match ALL included criteria (intersection)
+        if filter.includeMatchMode == .all {
+            let nativeIncPreds = nativeIncTags.compactMap { Self.nativeTagPredicate(for: $0, include: true) }
+            var requiredIDSets: [Set<String>] = []
+            if !incAlbums.isEmpty {
+                let albumMap = Self.fetchAssetIDs(forAlbumIDs: incAlbums)
+                for albumID in incAlbums {
+                    requiredIDSets.append(albumMap[albumID] ?? [])
+                }
+            }
+            for tag in smartIncTags {
+                requiredIDSets.append(Self.fetchAssetIDs(forSmartTag: tag))
+            }
+
+            if !requiredIDSets.isEmpty {
+                requiredIDSets.sort { $0.count < $1.count }
+                var candidateIDs = requiredIDSets[0]
+                for nextSet in requiredIDSets.dropFirst() {
+                    candidateIDs.formIntersection(nextSet)
+                    if candidateIDs.isEmpty { break }
+                }
+                candidateIDs.subtract(excludedIDs)
+                guard !candidateIDs.isEmpty else { return .explicitAssets([]) }
+
+                let opts = Self.makeImageFetchOptions(
+                    extraPredicates: nativeExcPreds + nativeIncPreds,
+                    sorted: false,
+                    includeMediaTypePredicate: true
+                )
+                let fetched = Self.fetchAssetsInChunks(localIdentifiers: Array(candidateIDs), options: opts)
+                let filtered = fetched.filter { asset in
+                    if needsGeoInc && asset.location == nil { return false }
+                    if needsGeoExc && asset.location != nil { return false }
+                    return true
+                }
+                return .explicitAssets(filtered)
+            } else {
+                // Only native tags + geotagged included
+                let opts = Self.makeImageFetchOptions(extraPredicates: nativeExcPreds + nativeIncPreds, sorted: false)
+                let fetched = PHAsset.fetchAssets(with: .image, options: opts)
+                var matches: [PHAsset] = []
+                fetched.enumerateObjects { asset, _, _ in
+                    guard !excludedIDs.contains(asset.localIdentifier) else { return }
+                    if needsGeoInc && asset.location == nil { return }
+                    if needsGeoExc && asset.location != nil { return }
+                    matches.append(asset)
+                }
+                return .explicitAssets(matches)
             }
         }
 
-        return results
+        // Path 4C: Match ANY included criteria (union)
+        var seenIDs = Set<String>()
+        var matches: [PHAsset] = []
+
+        func appendIfValid(_ asset: PHAsset) {
+            let id = asset.localIdentifier
+            guard !excludedIDs.contains(id) else { return }
+            if needsGeoExc && asset.location != nil { return }
+            if seenIDs.insert(id).inserted {
+                matches.append(asset)
+            }
+        }
+
+        var collectionIncludedIDs = Set<String>()
+        if !incAlbums.isEmpty {
+            for set in Self.fetchAssetIDs(forAlbumIDs: incAlbums).values {
+                collectionIncludedIDs.formUnion(set)
+            }
+        }
+        for tag in smartIncTags {
+            collectionIncludedIDs.formUnion(Self.fetchAssetIDs(forSmartTag: tag))
+        }
+        collectionIncludedIDs.subtract(excludedIDs)
+
+        if !collectionIncludedIDs.isEmpty {
+            let opts = Self.makeImageFetchOptions(
+                extraPredicates: nativeExcPreds,
+                sorted: false,
+                includeMediaTypePredicate: true
+            )
+            let fetched = Self.fetchAssetsInChunks(localIdentifiers: Array(collectionIncludedIDs), options: opts)
+            for asset in fetched {
+                appendIfValid(asset)
+            }
+        }
+
+        if !nativeIncTags.isEmpty {
+            let incPreds = nativeIncTags.compactMap { Self.nativeTagPredicate(for: $0, include: true) }
+            let orPred = NSCompoundPredicate(orPredicateWithSubpredicates: incPreds)
+            let opts = Self.makeImageFetchOptions(extraPredicates: nativeExcPreds + [orPred], sorted: false)
+            let fetched = PHAsset.fetchAssets(with: .image, options: opts)
+            fetched.enumerateObjects { asset, _, _ in
+                appendIfValid(asset)
+            }
+        }
+
+        if needsGeoInc {
+            let opts = Self.makeImageFetchOptions(extraPredicates: nativeExcPreds, sorted: false)
+            let fetched = nativeExcPreds.isEmpty ? chronologicalFetch : PHAsset.fetchAssets(with: .image, options: opts)
+            fetched.enumerateObjects { asset, _, _ in
+                guard asset.location != nil else { return }
+                appendIfValid(asset)
+            }
+        }
+
+        return .explicitAssets(matches)
+    }
+
+    private static func nativeTagPredicate(for tag: PhotoFilterTag, include: Bool) -> NSPredicate? {
+        if tag == .favorite {
+            return NSPredicate(format: include ? "favorite == YES" : "favorite == NO")
+        }
+        if let subtype = tag.mediaSubtype {
+            return NSPredicate(
+                format: include ? "(mediaSubtypes & %d) != 0" : "(mediaSubtypes & %d) == 0",
+                subtype.rawValue
+            )
+        }
+        return nil
+    }
+
+    private static func makeImageFetchOptions(
+        extraPredicates: [NSPredicate],
+        sorted: Bool,
+        includeMediaTypePredicate: Bool = false
+    ) -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = false
+        options.includeAllBurstAssets = false
+        if sorted {
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+        }
+        var predicates: [NSPredicate] = []
+        if includeMediaTypePredicate {
+            predicates.append(NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue))
+        }
+        predicates.append(contentsOf: extraPredicates)
+        if predicates.count == 1 {
+            options.predicate = predicates[0]
+        } else if predicates.count > 1 {
+            options.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
+        }
+        return options
+    }
+
+    private static func fetchAssetIDs(forAlbumIDs albumIDs: Set<String>) -> [String: Set<String>] {
+        guard !albumIDs.isEmpty else { return [:] }
+        let imageOptions = makeImageFetchOptions(extraPredicates: [], sorted: false, includeMediaTypePredicate: true)
+        let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: Array(albumIDs), options: nil)
+        var result: [String: Set<String>] = [:]
+        collections.enumerateObjects { collection, _, _ in
+            let fetched = PHAsset.fetchAssets(in: collection, options: imageOptions)
+            var ids = Set<String>(minimumCapacity: fetched.count)
+            fetched.enumerateObjects { asset, _, _ in
+                ids.insert(asset.localIdentifier)
+            }
+            result[collection.localIdentifier] = ids
+        }
+        return result
+    }
+
+    private static func fetchAssetIDs(forSmartTag tag: PhotoFilterTag) -> Set<String> {
+        guard let subtype = tag.smartAlbumSubtype,
+              let smartAlbum = PHAssetCollection.fetchAssetCollections(
+                  with: .smartAlbum,
+                  subtype: subtype,
+                  options: nil
+              ).firstObject else {
+            return []
+        }
+        let imageOptions = makeImageFetchOptions(extraPredicates: [], sorted: false, includeMediaTypePredicate: true)
+        let fetched = PHAsset.fetchAssets(in: smartAlbum, options: imageOptions)
+        var ids = Set<String>(minimumCapacity: fetched.count)
+        fetched.enumerateObjects { asset, _, _ in
+            ids.insert(asset.localIdentifier)
+        }
+        return ids
+    }
+
+    private static func fetchAssetsInChunks(localIdentifiers ids: [String], options: PHFetchOptions?) -> [PHAsset] {
+        guard !ids.isEmpty else { return [] }
+        let chunkSize = 4_000
+        if ids.count <= chunkSize {
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options)
+            var out: [PHAsset] = []
+            out.reserveCapacity(fetched.count)
+            fetched.enumerateObjects { asset, _, _ in
+                out.append(asset)
+            }
+            return out
+        }
+        var out: [PHAsset] = []
+        out.reserveCapacity(ids.count)
+        var start = 0
+        while start < ids.count {
+            let end = min(ids.count, start + chunkSize)
+            let slice = Array(ids[start..<end])
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: slice, options: options)
+            fetched.enumerateObjects { asset, _, _ in
+                out.append(asset)
+            }
+            start = end
+        }
+        return out
     }
 
     func timelineWindow(around item: PhotoItem, radius: Int) -> [PhotoItem] {
@@ -598,9 +1114,23 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
         let coordinate: PhotoCoordinate?
         let placeLabel: String?
         let badges: PhotoMediaBadges
+        let extraTags: Set<PhotoFilterTag>
+        let albumIDs: Set<String>
         let palette: [(CGFloat, CGFloat, CGFloat)]
         let motif: Motif
         let exif: PhotoExifSummary
+
+        var filterTags: Set<PhotoFilterTag> {
+            var tags = extraTags
+            if badges.contains(.screenshot) { tags.insert(.screenshot) }
+            if badges.contains(.favorite) { tags.insert(.favorite) }
+            if badges.contains(.livePhoto) { tags.insert(.livePhoto) }
+            if badges.contains(.depthEffect) { tags.insert(.portrait) }
+            if badges.contains(.panorama) { tags.insert(.panorama) }
+            if badges.contains(.hdr) { tags.insert(.hdr) }
+            if coordinate != nil { tags.insert(.geotagged) }
+            return tags
+        }
 
         enum Motif {
             case mountains
@@ -617,7 +1147,15 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
     var onLibraryExternalChange: (@MainActor () -> Void)?
     private var authState: PhotoAuthorizationState
     private var scenes: [SceneSpec]
+    private var activeFilter: PhotoLibraryFilter = .allPhotos
     private var renderedCache: [String: UIImage] = [:]
+
+    private static let demoAlbumMetadata: [(id: String, title: String, kind: PhotoAlbumKind)] = [
+        ("demo-album-travel", "Travel Highlights", .userAlbum),
+        ("demo-album-cambridge", "Boston & Cambridge", .userAlbum),
+        ("demo-album-receipts", "Receipts & Notes", .userAlbum),
+        ("demo-album-shared-trips", "Weekend Trips", .sharedAlbum),
+    ]
 
     static var seededPlaces: [String: String] {
         var dict: [String: String] = [:]
@@ -646,8 +1184,44 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
         return authState
     }
 
-    func prepareLibrary() async -> Int { scenes.count }
+    func prepareLibrary(filter: PhotoLibraryFilter) async -> LibraryPreparationResult {
+        activeFilter = filter
+        return LibraryPreparationResult(
+            unfilteredCount: scenes.count,
+            filteredCount: filteredScenes().count
+        )
+    }
+
+    func applyFilter(_ filter: PhotoLibraryFilter) async -> Int {
+        activeFilter = filter
+        return filteredScenes().count
+    }
+
+    func fetchCatalog() async -> PhotoLibraryCatalog {
+        let albums: [PhotoAlbumDescriptor] = Self.demoAlbumMetadata.compactMap { entry in
+            let count = scenes.filter { $0.albumIDs.contains(entry.id) }.count
+            guard count > 0 else { return nil }
+            return PhotoAlbumDescriptor(
+                id: entry.id,
+                title: entry.title,
+                kind: entry.kind,
+                estimatedPhotoCount: count
+            )
+        }
+        var tagCounts: [PhotoFilterTag: Int] = [:]
+        for tag in PhotoFilterTag.allCases {
+            tagCounts[tag] = scenes.filter { $0.filterTags.contains(tag) }.count
+        }
+        return PhotoLibraryCatalog(albums: albums, tagCounts: tagCounts)
+    }
+
     func totalPhotoCount() -> Int { scenes.count }
+    func filteredPhotoCount() -> Int { filteredScenes().count }
+
+    func matchingFilteredIDs(from ids: [String]) -> Set<String> {
+        let allowed = Set(filteredScenes().map(\.id))
+        return Set(ids).intersection(allowed)
+    }
 
     func items(forIDs ids: [String]) -> [PhotoItem] {
         let all = chronologicalItems()
@@ -657,11 +1231,16 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
 
     func sampleRandomItems(count: Int, excludingIDs: Set<String>) -> [PhotoItem] {
         let chronoMap = Dictionary(uniqueKeysWithValues: chronologicalItems().map { ($0.id, $0) })
-        let shuffledOrder = scenes.compactMap { scene -> PhotoItem? in
+        let shuffledOrder = filteredScenes().compactMap { scene -> PhotoItem? in
             guard !excludingIDs.contains(scene.id) else { return nil }
             return chronoMap[scene.id]
         }
         return Array(shuffledOrder.prefix(count))
+    }
+
+    private func filteredScenes() -> [SceneSpec] {
+        guard !activeFilter.isUnfiltered else { return scenes }
+        return scenes.filter { activeFilter.matches(tags: $0.filterTags, albumIDs: $0.albumIDs) }
     }
 
     func timelineWindow(around item: PhotoItem, radius: Int) -> [PhotoItem] {
@@ -735,6 +1314,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
             coordinate: updated.coordinate,
             placeLabel: updated.placeLabel,
             badges: badges,
+            extraTags: updated.extraTags,
+            albumIDs: updated.albumIDs,
             palette: updated.palette,
             motif: updated.motif,
             exif: updated.exif
@@ -777,6 +1358,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: cambridge,
                 placeLabel: "Kendall Square · Cambridge",
                 badges: [.livePhoto, .hdr],
+                extraTags: [.burst],
+                albumIDs: ["demo-album-cambridge"],
                 palette: [(0.24, 0.16, 0.12), (0.58, 0.39, 0.25), (0.93, 0.84, 0.72)],
                 motif: .coffeeBurst(shift: -14, softFocus: true),
                 exif: PhotoExifSummary(
@@ -800,6 +1383,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: marin,
                 placeLabel: "Marin Headlands · Sausalito",
                 badges: [.hdr, .favorite],
+                extraTags: [.raw],
+                albumIDs: ["demo-album-travel", "demo-album-shared-trips"],
                 palette: [(0.11, 0.16, 0.34), (0.85, 0.42, 0.27), (0.99, 0.77, 0.42)],
                 motif: .mountains,
                 exif: PhotoExifSummary(
@@ -823,6 +1408,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: nil,
                 placeLabel: nil,
                 badges: [.screenshot],
+                extraTags: [],
+                albumIDs: ["demo-album-receipts"],
                 palette: [(0.94, 0.95, 0.97), (0.84, 0.87, 0.92), (0.20, 0.47, 0.96)],
                 motif: .receiptScreenshot,
                 exif: PhotoExifSummary(
@@ -846,6 +1433,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: cambridge,
                 placeLabel: "Kendall Square · Cambridge",
                 badges: [.livePhoto, .hdr],
+                extraTags: [],
+                albumIDs: ["demo-album-cambridge", "demo-album-shared-trips"],
                 palette: [(0.12, 0.24, 0.46), (0.92, 0.56, 0.31), (0.22, 0.36, 0.54)],
                 motif: .riverSunset,
                 exif: PhotoExifSummary(
@@ -869,6 +1458,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: kyoto,
                 placeLabel: "Arashiyama · Kyoto",
                 badges: [.depthEffect, .hdr],
+                extraTags: [.selfie],
+                albumIDs: ["demo-album-travel"],
                 palette: [(0.08, 0.24, 0.18), (0.19, 0.52, 0.34), (0.72, 0.88, 0.65)],
                 motif: .forestPath,
                 exif: PhotoExifSummary(
@@ -892,6 +1483,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: bigSur,
                 placeLabel: "Bixby Creek · Big Sur",
                 badges: [.panorama, .hdr],
+                extraTags: [],
+                albumIDs: ["demo-album-travel", "demo-album-shared-trips"],
                 palette: [(0.09, 0.35, 0.56), (0.16, 0.62, 0.72), (0.91, 0.83, 0.68)],
                 motif: .coastalPanorama,
                 exif: PhotoExifSummary(
@@ -915,6 +1508,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: cambridge,
                 placeLabel: "Kendall Square · Cambridge",
                 badges: [.livePhoto],
+                extraTags: [.burst],
+                albumIDs: ["demo-album-cambridge"],
                 palette: [(0.22, 0.15, 0.11), (0.55, 0.36, 0.23), (0.90, 0.81, 0.69)],
                 motif: .coffeeBurst(shift: -32, softFocus: false),
                 exif: PhotoExifSummary(
@@ -938,6 +1533,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: cambridge,
                 placeLabel: "Kendall Square · Cambridge",
                 badges: [.livePhoto, .hdr, .favorite],
+                extraTags: [.burst],
+                albumIDs: ["demo-album-cambridge"],
                 palette: [(0.25, 0.16, 0.11), (0.63, 0.42, 0.26), (0.96, 0.89, 0.78)],
                 motif: .coffeeBurst(shift: 4, softFocus: false),
                 exif: PhotoExifSummary(
@@ -961,6 +1558,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: cambridge,
                 placeLabel: "Kendall Square · Cambridge",
                 badges: [.livePhoto],
+                extraTags: [.burst],
+                albumIDs: ["demo-album-cambridge"],
                 palette: [(0.21, 0.14, 0.10), (0.53, 0.35, 0.22), (0.89, 0.80, 0.68)],
                 motif: .coffeeBurst(shift: 26, softFocus: false),
                 exif: PhotoExifSummary(
@@ -984,6 +1583,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: dolomites,
                 placeLabel: "Cortina d'Ampezzo · Belluno",
                 badges: [.hdr, .favorite],
+                extraTags: [.raw],
+                albumIDs: ["demo-album-travel"],
                 palette: [(0.13, 0.22, 0.41), (0.64, 0.48, 0.56), (0.97, 0.78, 0.66)],
                 motif: .mountains,
                 exif: PhotoExifSummary(
@@ -1007,6 +1608,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: boston,
                 placeLabel: "Beacon Hill · Boston",
                 badges: [.hdr, .livePhoto],
+                extraTags: [],
+                albumIDs: ["demo-album-cambridge"],
                 palette: [(0.06, 0.09, 0.18), (0.16, 0.22, 0.38), (0.98, 0.72, 0.35)],
                 motif: .nightCity,
                 exif: PhotoExifSummary(
@@ -1030,6 +1633,8 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                 coordinate: cambridge,
                 placeLabel: "Kendall Square · Cambridge",
                 badges: [.hdr],
+                extraTags: [],
+                albumIDs: ["demo-album-cambridge"],
                 palette: [(0.19, 0.38, 0.68), (0.78, 0.74, 0.66), (0.94, 0.91, 0.85)],
                 motif: .courtyardArch,
                 exif: PhotoExifSummary(
@@ -1042,6 +1647,31 @@ final class DemoPhotoLibraryBackend: PhotoLibraryBackend {
                     filename: "IMG_4835.HEIC",
                     fileSizeBytes: 3_760_000,
                     formatLabel: "HEIF"
+                )
+            ),
+            SceneSpec(
+                id: "demo-boarding-screenshot",
+                title: "Flight Boarding Pass Screenshot",
+                dateOffsetSeconds: -86_400 * 12,
+                width: 1206,
+                height: 2622,
+                coordinate: nil,
+                placeLabel: nil,
+                badges: [.screenshot],
+                extraTags: [],
+                albumIDs: ["demo-album-receipts", "demo-album-travel"],
+                palette: [(0.92, 0.96, 0.99), (0.80, 0.89, 0.97), (0.12, 0.52, 0.78)],
+                motif: .receiptScreenshot,
+                exif: PhotoExifSummary(
+                    cameraModel: nil,
+                    lensModel: nil,
+                    focalLengthMM: nil,
+                    aperture: nil,
+                    shutterSpeed: nil,
+                    iso: nil,
+                    filename: "IMG_4210.PNG",
+                    fileSizeBytes: 540_000,
+                    formatLabel: "PNG"
                 )
             ),
         ]

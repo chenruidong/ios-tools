@@ -6,7 +6,9 @@ import UIKit
 struct ContentView: View {
     @ObservedObject var controller: PhotoReviewController
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var customBatchInput: String = ""
+    @State private var lastReviewMode: ReviewMode = .swipe
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -63,6 +65,11 @@ struct ContentView: View {
                 }
             )
         }
+        .onChange(of: controller.mode) { _, newMode in
+            if newMode == .swipe || newMode == .gallery {
+                lastReviewMode = newMode
+            }
+        }
         .onChange(of: controller.isPresentingCustomBatchAlert) { _, isPresented in
             if isPresented {
                 customBatchInput = "\(controller.deleteBatchThreshold)"
@@ -98,19 +105,33 @@ struct ContentView: View {
                 controller: controller,
                 locationResolver: controller.locationResolver
             )
+        case .configure:
+            ConfigureFilterView(
+                controller: controller,
+                onReturnToReview: {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        controller.mode = lastReviewMode
+                    }
+                }
+            )
         }
     }
 
-    // MARK: - Top Mode Bar (Swipe | Gallery)
+    // MARK: - Top Mode Bar (Swipe | Gallery | Configure)
 
     private var topModeSwitcherBar: some View {
         let onDarkCanvas = (controller.mode == .swipe)
+        let isCompact = (horizontalSizeClass == .compact)
+        let showFilterPill = (controller.mode != .configure)
 
-        return HStack(spacing: 10) {
-            // Mode Picker Pill
+        return HStack(spacing: 6) {
+            // Mode Picker Pill (Configure stays a subtle compact icon on iPhone)
             HStack(spacing: 2) {
                 ForEach(ReviewMode.allCases) { item in
                     let isActive = (controller.mode == item)
+                    let showLabel = !isCompact || item != .configure
+                    let showCustomDot = (item == .configure && !isActive && controller.activeFilter.isCustom)
+
                     Button {
                         guard controller.mode != item else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -118,18 +139,29 @@ struct ContentView: View {
                             controller.mode = item
                         }
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: showLabel ? 4 : 0) {
                             Image(systemName: item.symbolName)
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(item.title)
-                                .font(.subheadline.weight(.semibold))
+                                .overlay(alignment: .topTrailing) {
+                                    if showCustomDot {
+                                        Circle()
+                                            .fill(Color.accentColor)
+                                            .frame(width: 6, height: 6)
+                                            .offset(x: 3, y: -2)
+                                    }
+                                }
+                            if showLabel {
+                                Text(item.title)
+                                    .font((isCompact ? Font.footnote : Font.subheadline).weight(.semibold))
+                                    .lineLimit(1)
+                            }
                         }
                         .foregroundStyle(
                             onDarkCanvas
                                 ? (isActive ? Color.black : Color.white.opacity(0.90))
                                 : (isActive ? Color(.systemBackground) : Color.primary.opacity(0.82))
                         )
-                        .padding(.horizontal, 13)
+                        .padding(.horizontal, showLabel ? (isCompact ? 9 : 13) : 9)
                         .padding(.vertical, 6)
                         .background(
                             isActive
@@ -139,8 +171,10 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(item.title)
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(3)
             .background {
                 if onDarkCanvas {
@@ -156,16 +190,16 @@ struct ContentView: View {
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if controller.authorizationState == .limited {
                 Button {
                     presentLimitedLibraryPicker()
                 } label: {
-                    Label("More", systemImage: "plus.circle")
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(onDarkCanvas ? .white : .primary)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .background {
                             if onDarkCanvas {
@@ -177,16 +211,26 @@ struct ContentView: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Select More Photos")
+            }
+
+            if showFilterPill {
+                QuickFilterToolbarPill(
+                    controller: controller,
+                    onDarkCanvas: onDarkCanvas,
+                    isCompactWidth: isCompact
+                )
             }
 
             BatchDeleteToolbarPill(
                 controller: controller,
                 onDarkCanvas: onDarkCanvas,
-                compact: false
+                compact: isCompact && showFilterPill && controller.pendingDeleteCount > 0,
+                showLibraryCount: !isCompact || controller.activeFilter.isUnfiltered || controller.mode == .configure
             )
         }
-        .frame(maxWidth: 720)
-        .padding(.horizontal, 14)
+        .frame(maxWidth: 740)
+        .padding(.horizontal, isCompact ? 10 : 14)
         .padding(.top, 8)
         .zIndex(20)
     }

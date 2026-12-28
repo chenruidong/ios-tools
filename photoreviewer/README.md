@@ -1,0 +1,44 @@
+# Photo Reviewer
+
+A fast, zero-dependency iPhone & iPad app for reviewing random photos in your Apple Photo Library whenever you have a spare minute, and moving unwanted shots straight to **Recently Deleted**.
+
+## Features
+
+- **Instant cold launch & 3-tier background cache** — persists a pre-shuffled warm deck (`deck.json` + pre-rendered screen previews and grid thumbnails in `Caches/PhotoReviewerWarmDeck/`) alongside an in-memory `NSCache` and `PHCachingImageManager` sliding-window preheater, while lazily sampling indices over a chronological `PHFetchResult` (`O(batchSize)` even on 100k+ photo libraries).
+- **Two intuitive review modes**:
+  - **Swipe Mode** — single full-screen photo deck with the next random card pre-rendered underneath. Swipe **left** to delete, swipe **right** to keep (save = no library modification).
+  - **Gallery Mode** — responsive multi-column random grid (pinch or tap `−`/`+` to adjust column density on iPhone & iPad). Select multiple photos directly (tap or drag across tiles) and tap **Delete**, or tap any photo to enter **Zoomed-In Mode** with a dedicated **Delete** button and `<1x` **pinch-in** (or pull-down) to collapse smoothly back to the grid.
+- **Batched Apple Photos deletion (1 prompt per 10 deletes)** — iOS enforces a system-level PhotoKit confirmation whenever a third-party app moves photos to **Recently Deleted**. To keep swiping uninterrupted, single-photo delete decisions (Swipe Left and Zoomed-In Delete) queue instantaneously and flush together in **one single Apple Photos prompt every 10 delete decisions** (with a top-bar **`🗑 N/10`** button to flush early anytime, **`↶`** to undo the last swipe, and persistent disk queueing across app restarts). Gallery multi-select **Delete (N)** flushes immediately in one prompt alongside any queued swipe deletes.
+- **Native photo viewer & timeline context** — UIKit `UIScrollView` 1x–6x hardware pinch-zoom and double-tap zoom, HDR EDR display (`preferredImageDynamicRange = .high`), long-press `PHLivePhotoView` playback, cached reverse-geocoded place subtitles, swipe-up / `ⓘ` EXIF & Apple Maps location sheet, and **"Show in Library"** chronological neighbors (both an inline bottom filmstrip showing nearby burst shots within seconds/minutes and a full chronological Day/Moment timeline sheet).
+
+## Build, Test, and Deploy
+
+From the repository root (`ios-tools/`):
+
+```bash
+# Run Simulator unit tests
+scripts/test.sh photoreviewer
+
+# Build Release and install/launch on your iPhone or iPad
+scripts/deploy.sh photoreviewer
+```
+
+To regenerate the app icon or Xcode project after adding source files:
+
+```bash
+cd photoreviewer
+swift tools/make_icon.swift App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+python3 tools/make_project.py
+```
+
+## Launch Arguments (Visual Verification)
+
+All demo flags use an ephemeral synthetic photo library (including a 4-frame espresso burst, scenic HDR shots, and a screenshot) without touching your personal Photo Library:
+
+- `-DemoSwipe` — Swipe Mode with inline chronological burst filmstrip and location header
+- `-DemoGallery` — Gallery Mode random grid
+- `-DemoGallerySelect` — Gallery Mode with multi-select active and floating **Delete (3)** bar
+- `-DemoZoom` — Gallery Zoomed-In viewer with dedicated **Delete** button and pinch-to-grid support
+- `-DemoTimeline` — Full **"In Library"** chronological timeline sheet anchored on the current photo
+- `-DemoInfo` — Photo Info inspector with camera EXIF and interactive Apple Map
+- `-DemoPermission` — First-launch Photo Library permission onboarding screen

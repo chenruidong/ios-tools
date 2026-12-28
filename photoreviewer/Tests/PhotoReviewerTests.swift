@@ -409,4 +409,55 @@ final class PhotoReviewerTests: XCTestCase {
         await controller2.bootIfNeeded()
         XCTAssertEqual(controller2.currentSwipePhoto?.id, expectedNextFrontID)
     }
+
+    @MainActor
+    func testAdjustableDeleteBatchThresholdPersistsAndAutoFlushesWhenLowered() async {
+        let suiteName = "PhotoReviewerThresholdTest-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent(suiteName, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let backend = MockPhotoLibraryBackend(count: 12)
+        let cache = BackgroundPhotoCache(directoryURL: tempDir)
+        let resolver = LocationResolver(cache: cache)
+        let controller = PhotoReviewController(
+            backend: backend,
+            cache: cache,
+            locationResolver: resolver,
+            userDefaults: defaults
+        )
+
+        // Default is 10
+        XCTAssertEqual(controller.deleteBatchThreshold, 10)
+        await controller.bootIfNeeded()
+
+        // Raise to custom 25 -> persisted across instances
+        await controller.setDeleteBatchThreshold(25)
+        XCTAssertEqual(controller.deleteBatchThreshold, 25)
+
+        let secondController = PhotoReviewController(
+            backend: backend,
+            cache: cache,
+            locationResolver: resolver,
+            userDefaults: defaults
+        )
+        XCTAssertEqual(secondController.deleteBatchThreshold, 25)
+
+        // Queue 4 deletes without flushing
+        for _ in 0..<4 {
+            await controller.deleteCurrentSwipePhoto()
+        }
+        XCTAssertEqual(controller.pendingDeleteCount, 4)
+        XCTAssertTrue(backend.deletedBatches.isEmpty)
+
+        // Lower threshold to 3 -> immediately flushes the 4 queued items
+        await controller.setDeleteBatchThreshold(3)
+        XCTAssertEqual(controller.deleteBatchThreshold, 3)
+        XCTAssertEqual(controller.pendingDeleteCount, 0)
+        XCTAssertEqual(backend.deletedBatches.count, 1)
+        XCTAssertEqual(backend.deletedBatches[0].count, 4)
+    }
 }

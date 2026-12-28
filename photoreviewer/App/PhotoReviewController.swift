@@ -9,6 +9,7 @@ struct LaunchConfiguration: Equatable {
     var demoPermissionState: PhotoAuthorizationState = .authorized
     var demoEmpty: Bool = false
     var preselectGalleryIDs: Bool = false
+    var demoQueuedDeletes: Int = 0
     var openZoomOnLaunch: Bool = false
     var openTimelineOnLaunch: Bool = false
     var openInfoOnLaunch: Bool = false
@@ -33,6 +34,11 @@ struct LaunchConfiguration: Equatable {
             config.isDemo = true
             config.initialMode = .gallery
             config.preselectGalleryIDs = true
+        }
+        if arguments.contains("-DemoQueued") {
+            config.isDemo = true
+            config.initialMode = .swipe
+            config.demoQueuedDeletes = 3
         }
         if arguments.contains("-DemoZoom") {
             config.isDemo = true
@@ -66,6 +72,10 @@ final class PhotoReviewController: ObservableObject {
     static let swipeTargetBuffer = 48
     static let galleryBatchSize = 96
     static let defaultDeleteBatchSize = 10
+    static let minDeleteBatchSize = 1
+    static let maxDeleteBatchSize = 500
+    static let presetDeleteBatchSizes = [1, 5, 10, 20, 30, 50, 100]
+    static let deleteBatchSizeDefaultsKey = "photoreviewer.deleteBatchThreshold"
 
     @Published var mode: ReviewMode
     @Published private(set) var authorizationState: PhotoAuthorizationState
@@ -87,9 +97,10 @@ final class PhotoReviewController: ObservableObject {
     @Published var infoSheetPhoto: PhotoItem?
 
     // Batched deletion queue (flushes automatically every `deleteBatchThreshold` delete decisions)
-    let deleteBatchThreshold: Int
+    @Published private(set) var deleteBatchThreshold: Int
     @Published private(set) var pendingDeleteItems: [PhotoItem] = []
     @Published private(set) var isFlushingDeletes: Bool = false
+    @Published var isPresentingCustomBatchAlert: Bool = false
 
     // Session metrics & lightweight status notice
     @Published private(set) var deletedSessionCount: Int = 0
@@ -103,6 +114,7 @@ final class PhotoReviewController: ObservableObject {
     let cache: BackgroundPhotoCache
     let locationResolver: LocationResolver
     let launchConfig: LaunchConfiguration
+    private let userDefaults: UserDefaults?
 
     private var reviewedIDs: [String] = []
     private var reviewedIDSet: Set<String> = []
@@ -126,13 +138,26 @@ final class PhotoReviewController: ObservableObject {
         cache: BackgroundPhotoCache,
         locationResolver: LocationResolver,
         launchConfig: LaunchConfiguration = LaunchConfiguration(),
-        deleteBatchThreshold: Int = PhotoReviewController.defaultDeleteBatchSize
+        deleteBatchThreshold: Int? = nil,
+        userDefaults: UserDefaults? = nil
     ) {
         self.backend = backend
         self.cache = cache
         self.locationResolver = locationResolver
         self.launchConfig = launchConfig
-        self.deleteBatchThreshold = max(1, deleteBatchThreshold)
+        let resolvedDefaults = userDefaults ?? (launchConfig.isDemo ? nil : .standard)
+        self.userDefaults = resolvedDefaults
+
+        let initialThreshold: Int
+        if let explicit = deleteBatchThreshold {
+            initialThreshold = Self.clampBatchThreshold(explicit)
+            resolvedDefaults?.set(initialThreshold, forKey: Self.deleteBatchSizeDefaultsKey)
+        } else if let saved = resolvedDefaults?.object(forKey: Self.deleteBatchSizeDefaultsKey) as? Int {
+            initialThreshold = Self.clampBatchThreshold(saved)
+        } else {
+            initialThreshold = Self.defaultDeleteBatchSize
+        }
+        self.deleteBatchThreshold = initialThreshold
         self.mode = launchConfig.initialMode
         self.authorizationState = backend.authorizationState()
 
@@ -286,6 +311,17 @@ final class PhotoReviewController: ObservableObject {
         if launchConfig.preselectGalleryIDs {
             isSelecting = true
             selectedIDs = Set(galleryPhotos.prefix(3).map(\.id))
+        }
+        if launchConfig.demoQueuedDeletes > 0 {
+            let count = min(launchConfig.demoQueuedDeletes, swipeQueue.count)
+            if count > 0 {
+                let removed = Array(swipeQueue.prefix(count))
+                swipeQueue.removeFirst(count)
+                let removedSet = Set(removed.map(\.id))
+                galleryPhotos.removeAll { removedSet.contains($0.id) }
+                pendingDeleteItems = removed
+                refreshInlineTimelineNeighbors()
+            }
         }
         if launchConfig.openZoomOnLaunch, let first = galleryPhotos.first {
             zoomedPhoto = first
@@ -580,7 +616,22 @@ final class PhotoReviewController: ObservableObject {
         }
     }
 
-    /// Restores the most recently queued photo back onto the front of the deck before the 10-photo batch flushes.
+    nonisolated static func clampBatchThreshold(_ value: Int) -> Int {
+        min(maxDeleteBatchSize, max(minDeleteBatchSize, value))
+    }
+
+    /// Updates the delete batch threshold (persisted across launches) and flushes immediately
+    /// if the currently queued delete count already meets or exceeds the new threshold.
+    func setDeleteBatchThreshold(_ newThreshold: Int) async {
+        let clamped = Self.clampBatchThreshold(newThreshold)
+        deleteBatchThreshold = clamped
+        userDefaults?.set(clamped, forKey: Self.deleteBatchSizeDefaultsKey)
+        if !pendingDeleteItems.isEmpty && pendingDeleteItems.count >= clamped {
+            await flushPendingDeletes()
+        }
+    }
+
+    /// Restores the most recently queued photo back onto the front of the deck before the batch flushes.
     func undoLastPendingDelete() {
         guard let restored = pendingDeleteItems.popLast() else { return }
         inspectedTimelineNeighbor = nil

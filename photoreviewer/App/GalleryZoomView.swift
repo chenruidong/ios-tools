@@ -75,8 +75,8 @@ struct GalleryZoomView: View {
     private var zoomChrome: some View {
         let place = locationResolver.placeName(for: photo.coordinate)
 
-        return VStack(spacing: 0) {
-            // Top bar: Back to Grid, Date/Location, Favorite, Timeline, Info
+        return VStack(spacing: 10) {
+            // Row 1: Back to Grid on left, Batch Delete threshold/flush pill in top-right (matching main bar)
             HStack(spacing: 10) {
                 Button {
                     controller.closeZoom()
@@ -88,65 +88,61 @@ struct GalleryZoomView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.white.opacity(0.15), in: Capsule())
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background {
+                        Capsule()
+                            .fill(.black.opacity(0.42))
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .keyboardShortcut(.escape, modifiers: [])
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 8)
 
+                BatchDeleteToolbarPill(
+                    controller: controller,
+                    onDarkCanvas: true,
+                    compact: false
+                )
+            }
+            .frame(maxWidth: 720)
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+
+            // Row 2: Full-width Date/Location + Favorite, Timeline, Info
+            HStack(spacing: 10) {
                 Button {
                     controller.infoSheetPhoto = photo
                 } label: {
-                    VStack(spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(photo.formattedDateLine)
-                            .font(.footnote.weight(.semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         if let place, !place.isEmpty {
                             HStack(spacing: 3) {
                                 Image(systemName: "location.fill")
-                                    .font(.system(size: 9))
+                                    .font(.system(size: 10))
                                 Text(place)
                                     .lineLimit(1)
                             }
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.80))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.82))
                         } else {
                             Text("Pinch in to return to grid")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.58))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.60))
                         }
                     }
                 }
                 .buttonStyle(.plain)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 8)
 
-                HStack(spacing: 6) {
-                    if controller.pendingDeleteCount > 0 {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            Task {
-                                await controller.flushPendingDeletes()
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "trash.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("\(controller.pendingDeleteCount)/\(controller.deleteBatchThreshold)")
-                                    .font(.caption2.weight(.bold).monospacedDigit())
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 7)
-                            .background(Color.red.opacity(0.90), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
+                HStack(spacing: 8) {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         Task {
@@ -154,9 +150,9 @@ struct GalleryZoomView: View {
                         }
                     } label: {
                         Image(systemName: photo.isFavorite ? "heart.fill" : "heart")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(photo.isFavorite ? Color.pink : .white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(.white.opacity(0.15), in: Circle())
                     }
 
@@ -164,9 +160,9 @@ struct GalleryZoomView: View {
                         controller.timelineSheetAnchor = photo
                     } label: {
                         Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(.white.opacity(0.15), in: Circle())
                     }
 
@@ -174,19 +170,18 @@ struct GalleryZoomView: View {
                         controller.infoSheetPhoto = photo
                     } label: {
                         Image(systemName: "info.circle")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(.white.opacity(0.15), in: Circle())
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .frame(maxWidth: 720)
             .padding(.horizontal, 14)
-            .padding(.top, 56)
+            .padding(.vertical, 9)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .frame(maxWidth: 680)
+            .padding(.horizontal, 14)
 
             Spacer()
 

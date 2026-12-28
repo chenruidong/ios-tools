@@ -6,6 +6,7 @@ import UIKit
 struct ContentView: View {
     @ObservedObject var controller: PhotoReviewController
     @Environment(\.scenePhase) private var scenePhase
+    @State private var customBatchInput: String = ""
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -61,6 +62,26 @@ struct ContentView: View {
                     controller.timelineSheetAnchor = photo
                 }
             )
+        }
+        .onChange(of: controller.isPresentingCustomBatchAlert) { _, isPresented in
+            if isPresented {
+                customBatchInput = "\(controller.deleteBatchThreshold)"
+            }
+        }
+        .alert("Photos per Delete Prompt", isPresented: $controller.isPresentingCustomBatchAlert) {
+            TextField("Batch size (1–500)", text: $customBatchInput)
+                .keyboardType(.numberPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                let digits = customBatchInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let parsed = Int(digits), parsed >= 1 {
+                    Task {
+                        await controller.setDeleteBatchThreshold(parsed)
+                    }
+                }
+            }
+        } message: {
+            Text("Choose how many swipe or zoomed-in delete decisions to queue before showing a single Apple Photos confirmation (1–500).")
         }
     }
 
@@ -158,74 +179,11 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
 
-            if controller.pendingDeleteCount > 0 {
-                HStack(spacing: 4) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.snappy(duration: 0.2)) {
-                            controller.undoLastPendingDelete()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(.white.opacity(0.20), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Undo Last Queued Delete")
-
-                    Button {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        Task {
-                            await controller.flushPendingDeletes()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "trash.fill")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("\(controller.pendingDeleteCount)/\(controller.deleteBatchThreshold)")
-                                .font(.caption.weight(.bold).monospacedDigit())
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.leading, 4)
-                        .padding(.trailing, 8)
-                        .padding(.vertical, 5)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Delete \(controller.pendingDeleteCount) Queued Photos Now")
-                }
-                .padding(.leading, 3)
-                .background(Color.red.opacity(0.90), in: Capsule())
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-            } else if controller.deletedSessionCount > 0 || controller.effectiveLibraryCount > 0 {
-                HStack(spacing: 8) {
-                    if controller.deletedSessionCount > 0 {
-                        Label("\(controller.deletedSessionCount)", systemImage: "trash")
-                            .foregroundStyle(onDarkCanvas ? Color(red: 1.0, green: 0.52, blue: 0.48) : Color.red)
-                    }
-                    if controller.effectiveLibraryCount > 0 {
-                        Text(controller.effectiveLibraryCount.formatted())
-                            .foregroundStyle(onDarkCanvas ? .white.opacity(0.88) : .primary.opacity(0.82))
-                    }
-                }
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background {
-                    if onDarkCanvas {
-                        Capsule()
-                            .fill(.black.opacity(0.42))
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .environment(\.colorScheme, .dark)
-                    } else {
-                        Capsule()
-                            .fill(.regularMaterial)
-                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
-                            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-                    }
-                }
-            }
+            BatchDeleteToolbarPill(
+                controller: controller,
+                onDarkCanvas: onDarkCanvas,
+                compact: false
+            )
         }
         .frame(maxWidth: 720)
         .padding(.horizontal, 14)

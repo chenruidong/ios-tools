@@ -50,8 +50,8 @@ struct ContentView: View {
                     onNewNote: {
                         performNewNote()
                     },
-                    onShareNote: { note, format in
-                        performShare(text: note.text, title: note.displayTitle, format: format)
+                    onShareNote: { note in
+                        performShare(text: note.text, title: note.displayTitle)
                     },
                     onClose: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
@@ -128,18 +128,8 @@ struct ContentView: View {
                 .accessibilityIdentifier("dismissKeyboardButton")
             }
 
-            Menu {
-                Button {
-                    performShareCurrentNote(format: .txt)
-                } label: {
-                    Label("Share as Plain Text (.txt)", systemImage: "doc.plaintext")
-                }
-
-                Button {
-                    performShareCurrentNote(format: .md)
-                } label: {
-                    Label("Share as Markdown (.md)", systemImage: "doc.richtext")
-                }
+            Button {
+                performShareCurrentNote()
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.subheadline.weight(.medium))
@@ -147,7 +137,7 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(store.text.isEmpty)
-            .accessibilityLabel("Share note")
+            .accessibilityLabel("Share note as text file")
             .accessibilityIdentifier("shareNoteButton")
 
             Button {
@@ -409,13 +399,13 @@ struct ContentView: View {
         showToast("Restored", showUndo: false, duration: 1.8)
     }
 
-    private func performShareCurrentNote(format: NoteExportFormat) {
+    private func performShareCurrentNote() {
         guard !store.text.isEmpty else { return }
         let title = NoteItem(text: store.text).displayTitle
-        performShare(text: store.text, title: title, format: format)
+        performShare(text: store.text, title: title)
     }
 
-    private func performShare(text: String, title: String, format: NoteExportFormat) {
+    private func performShare(text: String, title: String) {
         guard !text.isEmpty else { return }
         isFocused = false
 
@@ -423,24 +413,20 @@ struct ContentView: View {
         do {
             fileURL = try NoteExport.writeTemporaryExportFile(
                 text: text,
-                title: title,
-                format: format
+                title: title
             )
         } catch {
             showToast("Share failed", showUndo: false, duration: 2.2)
             return
         }
 
-        // Wait one runloop turn so the Menu finishes dismissing cleanly before presenting the share sheet.
-        DispatchQueue.main.async {
-            let presented = NativeShareSheet.present(fileURL: fileURL) { completed in
-                if completed {
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                }
+        let presented = NativeShareSheet.present(fileURL: fileURL) { completed in
+            if completed {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
-            if !presented {
-                showToast("Unable to open Share Sheet", showUndo: false, duration: 2.2)
-            }
+        }
+        if !presented {
+            showToast("Unable to open Share Sheet", showUndo: false, duration: 2.2)
         }
     }
 

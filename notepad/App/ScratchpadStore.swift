@@ -36,8 +36,8 @@ struct NoteItem: Identifiable, Codable, Equatable, Sendable {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func suggestedExportFilename(format: NoteExportFormat) -> String {
-        NoteExport.suggestedFilename(forTitle: displayTitle, format: format)
+    var suggestedExportFilename: String {
+        NoteExport.suggestedFilename(forTitle: displayTitle)
     }
 }
 

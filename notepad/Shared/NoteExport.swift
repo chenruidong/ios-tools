@@ -1,43 +1,9 @@
 import Foundation
 import UniformTypeIdentifiers
 
-enum NoteExportFormat: String, CaseIterable, Identifiable, Sendable {
-    case txt
-    case md
-
-    var id: String { rawValue }
-
-    var fileExtension: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .txt:
-            return "Plain Text (.txt)"
-        case .md:
-            return "Markdown (.md)"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .txt:
-            return "TXT"
-        case .md:
-            return "MD"
-        }
-    }
-
-    var contentType: UTType {
-        switch self {
-        case .txt:
-            return .plainText
-        case .md:
-            return UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
-        }
-    }
-}
-
 enum NoteExport {
+    static let fileExtension = "txt"
+    static let contentType: UTType = .plainText
     static let defaultBaseFilename = "Untitled"
     static let maxBaseFilenameLength = 80
 
@@ -75,21 +41,20 @@ enum NoteExport {
         return trimmed.isEmpty ? defaultBaseFilename : trimmed
     }
 
-    static func suggestedFilename(forTitle title: String, format: NoteExportFormat) -> String {
-        "\(suggestedBaseFilename(forTitle: title)).\(format.fileExtension)"
+    static func suggestedFilename(forTitle title: String) -> String {
+        "\(suggestedBaseFilename(forTitle: title)).\(fileExtension)"
     }
 
     static func exportData(for text: String) -> Data {
         Data(text.utf8)
     }
 
-    /// Writes the note to a uniquely-scoped temporary file with its sanitized `.txt` or `.md`
-    /// filename so Apple's native share sheet (`UIActivityViewController` / `NSSharingServicePicker`)
-    /// shares an actual file attachment with AirDrop, Files, Mail, Messages, and third-party apps.
+    /// Writes the note to a uniquely-scoped temporary `.txt` file with its sanitized filename
+    /// so Apple's native share sheet (`UIActivityViewController` / `NSSharingServicePicker`)
+    /// shares an actual `.txt` file with Save to Files, AirDrop, Mail, Messages, and third-party apps.
     static func writeTemporaryExportFile(
         text: String,
         title: String,
-        format: NoteExportFormat,
         baseDirectory: URL? = nil
     ) throws -> URL {
         let fm = FileManager.default
@@ -115,7 +80,7 @@ enum NoteExport {
         let subdir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: subdir, withIntermediateDirectories: true)
 
-        let fileURL = subdir.appendingPathComponent(suggestedFilename(forTitle: title, format: format))
+        let fileURL = subdir.appendingPathComponent(suggestedFilename(forTitle: title))
         try exportData(for: text).write(to: fileURL, options: .atomic)
         return fileURL
     }

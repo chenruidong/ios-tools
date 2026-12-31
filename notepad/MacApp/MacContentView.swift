@@ -172,24 +172,12 @@ struct MacContentView: View {
             .disabled(note.text.isEmpty)
 
             Button("Share .txt File…") {
-                shareNote(text: note.text, title: note.displayTitle, format: .txt)
+                shareNote(text: note.text, title: note.displayTitle)
             }
             .disabled(note.text.isEmpty)
-
-            Button("Share .md File…") {
-                shareNote(text: note.text, title: note.displayTitle, format: .md)
-            }
-            .disabled(note.text.isEmpty)
-
-            Divider()
 
             Button("Save as .txt…") {
-                exportNote(text: note.text, title: note.displayTitle, format: .txt)
-            }
-            .disabled(note.text.isEmpty)
-
-            Button("Save as .md…") {
-                exportNote(text: note.text, title: note.displayTitle, format: .md)
+                exportNote(text: note.text, title: note.displayTitle)
             }
             .disabled(note.text.isEmpty)
 
@@ -241,30 +229,15 @@ struct MacContentView: View {
                 .controlSize(.small)
             }
 
-            Menu {
-                Button("Share .txt File…") {
-                    shareCurrentNote(format: .txt)
-                }
-                Button("Share .md File…") {
-                    shareCurrentNote(format: .md)
-                }
-
-                Divider()
-
-                Button("Save as Plain Text (.txt)…") {
-                    exportCurrentNote(format: .txt)
-                }
-                Button("Save as Markdown (.md)…") {
-                    exportCurrentNote(format: .md)
-                }
+            Button {
+                shareCurrentNote()
             } label: {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
-            .menuStyle(.borderedButton)
+            .buttonStyle(.bordered)
             .controlSize(.small)
-            .fixedSize()
             .disabled(store.text.isEmpty)
-            .help("Share or save note as .txt (⌘E) or .md (⌘⇧E)")
+            .help("Share note as .txt file (File → Save as .txt… ⌘E)")
 
             Button {
                 performNewNote()
@@ -482,13 +455,9 @@ struct MacContentView: View {
         case .deleteCurrentNote:
             deleteNote(store.activeNoteID)
         case .shareAsText:
-            shareCurrentNote(format: .txt)
-        case .shareAsMarkdown:
-            shareCurrentNote(format: .md)
+            shareCurrentNote()
         case .exportAsText:
-            exportCurrentNote(format: .txt)
-        case .exportAsMarkdown:
-            exportCurrentNote(format: .md)
+            exportCurrentNote()
         case .pasteIntoNote:
             performPasteFromClipboard()
         case .copyAll:
@@ -601,27 +570,26 @@ struct MacContentView: View {
         showToast("Restored", showUndo: false, duration: 1.6)
     }
 
-    private func shareCurrentNote(format: NoteExportFormat) {
+    private func shareCurrentNote() {
         guard !store.text.isEmpty else { return }
         let title = NoteItem(text: store.text).displayTitle
-        shareNote(text: store.text, title: title, format: format)
+        shareNote(text: store.text, title: title)
     }
 
-    private func shareNote(text: String, title: String, format: NoteExportFormat) {
+    private func shareNote(text: String, title: String) {
         guard !text.isEmpty else { return }
         let fileURL: URL
         do {
             fileURL = try NoteExport.writeTemporaryExportFile(
                 text: text,
-                title: title,
-                format: format
+                title: title
             )
         } catch {
             showToast("Share failed: \(error.localizedDescription)", showUndo: false, duration: 2.5)
             return
         }
 
-        // Wait one runloop turn so the SwiftUI Menu finishes closing before NSSharingServicePicker opens.
+        // Wait one runloop turn so any context menu finishes closing before NSSharingServicePicker opens.
         DispatchQueue.main.async {
             guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
                   let contentView = window.contentView else {
@@ -644,22 +612,22 @@ struct MacContentView: View {
         }
     }
 
-    private func exportCurrentNote(format: NoteExportFormat) {
+    private func exportCurrentNote() {
         guard !store.text.isEmpty else { return }
         let title = NoteItem(text: store.text).displayTitle
-        exportNote(text: store.text, title: title, format: format)
+        exportNote(text: store.text, title: title)
     }
 
-    private func exportNote(text: String, title: String, format: NoteExportFormat) {
+    private func exportNote(text: String, title: String) {
         guard !text.isEmpty else { return }
 
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.allowsOtherFileTypes = false
-        panel.allowedContentTypes = [format.contentType]
-        panel.nameFieldStringValue = NoteExport.suggestedFilename(forTitle: title, format: format)
-        panel.title = "Export Note"
+        panel.allowedContentTypes = [NoteExport.contentType]
+        panel.nameFieldStringValue = NoteExport.suggestedFilename(forTitle: title)
+        panel.title = "Save Note"
         panel.prompt = "Save"
 
         let handleResponse: (NSApplication.ModalResponse) -> Void = { response in

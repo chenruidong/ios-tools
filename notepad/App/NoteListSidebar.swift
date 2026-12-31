@@ -5,7 +5,7 @@ struct NoteListSidebar: View {
     @ObservedObject var store: ScratchpadStore
     let onSelectNote: (UUID) -> Void
     let onNewNote: () -> Void
-    var onShareNote: ((NoteItem, NoteExportFormat) -> Void)? = nil
+    var onShareNote: ((NoteItem) -> Void)? = nil
     let onClose: () -> Void
 
     var body: some View {
@@ -75,16 +75,9 @@ struct NoteListSidebar: View {
                     .contextMenu {
                         if let onShareNote {
                             Button {
-                                onShareNote(note, .txt)
+                                onShareNote(note)
                             } label: {
-                                Label("Share as .txt", systemImage: "doc.plaintext")
-                            }
-                            .disabled(note.text.isEmpty)
-
-                            Button {
-                                onShareNote(note, .md)
-                            } label: {
-                                Label("Share as .md", systemImage: "doc.richtext")
+                                Label("Share .txt File", systemImage: "square.and.arrow.up")
                             }
                             .disabled(note.text.isEmpty)
 

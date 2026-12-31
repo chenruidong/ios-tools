@@ -6,9 +6,7 @@ enum MacNotepadCommand {
     case newNote
     case deleteCurrentNote
     case shareAsText
-    case shareAsMarkdown
     case exportAsText
-    case exportAsMarkdown
     case pasteIntoNote
     case copyAll
     case clearNote
@@ -147,23 +145,10 @@ struct NotepadMacApp: App {
                 }
                 .disabled(store.text.isEmpty)
 
-                Button("Share .md File…") {
-                    commands.send(.shareAsMarkdown)
-                }
-                .disabled(store.text.isEmpty)
-
-                Divider()
-
-                Button("Save as Plain Text (.txt)…") {
+                Button("Save as .txt…") {
                     commands.send(.exportAsText)
                 }
                 .keyboardShortcut("e", modifiers: .command)
-                .disabled(store.text.isEmpty)
-
-                Button("Save as Markdown (.md)…") {
-                    commands.send(.exportAsMarkdown)
-                }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(store.text.isEmpty)
             }
 

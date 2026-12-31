@@ -35,6 +35,10 @@ struct NoteItem: Identifiable, Codable, Equatable, Sendable {
     var isBlank: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    var suggestedExportFilename: String {
+        NoteExport.suggestedFilename(forTitle: displayTitle)
+    }
 }
 
 private struct NotesDocument: Codable, Sendable {

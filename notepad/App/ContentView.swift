@@ -50,6 +50,9 @@ struct ContentView: View {
                     onNewNote: {
                         performNewNote()
                     },
+                    onShareNote: { note in
+                        performShare(text: note.text, title: note.displayTitle)
+                    },
                     onClose: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                             showingNoteList = false
@@ -124,6 +127,18 @@ struct ContentView: View {
                 .accessibilityLabel("Dismiss keyboard")
                 .accessibilityIdentifier("dismissKeyboardButton")
             }
+
+            Button {
+                performShareCurrentNote()
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(store.text.isEmpty)
+            .accessibilityLabel("Share note as text file")
+            .accessibilityIdentifier("shareNoteButton")
 
             Button {
                 performNewNote()
@@ -382,6 +397,37 @@ struct ContentView: View {
         pendingSelection = restoredRange
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         showToast("Restored", showUndo: false, duration: 1.8)
+    }
+
+    private func performShareCurrentNote() {
+        guard !store.text.isEmpty else { return }
+        let title = NoteItem(text: store.text).displayTitle
+        performShare(text: store.text, title: title)
+    }
+
+    private func performShare(text: String, title: String) {
+        guard !text.isEmpty else { return }
+        isFocused = false
+
+        let fileURL: URL
+        do {
+            fileURL = try NoteExport.writeTemporaryExportFile(
+                text: text,
+                title: title
+            )
+        } catch {
+            showToast("Share failed", showUndo: false, duration: 2.2)
+            return
+        }
+
+        let presented = NativeShareSheet.present(fileURL: fileURL) { completed in
+            if completed {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+        }
+        if !presented {
+            showToast("Unable to open Share Sheet", showUndo: false, duration: 2.2)
+        }
     }
 
     private func showToast(_ message: String, showUndo: Bool, duration: TimeInterval) {

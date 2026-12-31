@@ -5,6 +5,7 @@ struct NoteListSidebar: View {
     @ObservedObject var store: ScratchpadStore
     let onSelectNote: (UUID) -> Void
     let onNewNote: () -> Void
+    var onShareNote: ((NoteItem) -> Void)? = nil
     let onClose: () -> Void
 
     var body: some View {
@@ -71,6 +72,24 @@ struct NoteListSidebar: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if let onShareNote {
+                            Button {
+                                onShareNote(note)
+                            } label: {
+                                Label("Share .txt File", systemImage: "square.and.arrow.up")
+                            }
+                            .disabled(note.text.isEmpty)
+
+                            Divider()
+                        }
+
+                        Button(role: .destructive) {
+                            store.deleteNote(id: note.id)
+                        } label: {
+                            Label("Delete Note", systemImage: "trash")
+                        }
+                    }
                     .listRowBackground(
                         isActive
                             ? Color.accentColor.opacity(0.12)

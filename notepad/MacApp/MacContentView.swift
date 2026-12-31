@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MacContentView: View {
     @ObservedObject var store: ScratchpadStore
@@ -170,6 +171,16 @@ struct MacContentView: View {
             }
             .disabled(note.text.isEmpty)
 
+            Button("Share .txt File…") {
+                shareNote(text: note.text, title: note.displayTitle)
+            }
+            .disabled(note.text.isEmpty)
+
+            Button("Save as .txt…") {
+                exportNote(text: note.text, title: note.displayTitle)
+            }
+            .disabled(note.text.isEmpty)
+
             Divider()
 
             Button("Delete Note", role: .destructive) {
@@ -217,6 +228,16 @@ struct MacContentView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+
+            Button {
+                shareCurrentNote()
+            } label: {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(store.text.isEmpty)
+            .help("Share note as .txt file (File → Save as .txt… ⌘E)")
 
             Button {
                 performNewNote()
@@ -433,6 +454,10 @@ struct MacContentView: View {
             performNewNote()
         case .deleteCurrentNote:
             deleteNote(store.activeNoteID)
+        case .shareAsText:
+            shareCurrentNote()
+        case .exportAsText:
+            exportCurrentNote()
         case .pasteIntoNote:
             performPasteFromClipboard()
         case .copyAll:
@@ -543,6 +568,83 @@ struct MacContentView: View {
         pendingSelection = restoredRange
         requestEditorFocus()
         showToast("Restored", showUndo: false, duration: 1.6)
+    }
+
+    private func shareCurrentNote() {
+        guard !store.text.isEmpty else { return }
+        let title = NoteItem(text: store.text).displayTitle
+        shareNote(text: store.text, title: title)
+    }
+
+    private func shareNote(text: String, title: String) {
+        guard !text.isEmpty else { return }
+        let fileURL: URL
+        do {
+            fileURL = try NoteExport.writeTemporaryExportFile(
+                text: text,
+                title: title
+            )
+        } catch {
+            showToast("Share failed: \(error.localizedDescription)", showUndo: false, duration: 2.5)
+            return
+        }
+
+        // Wait one runloop turn so any context menu finishes closing before NSSharingServicePicker opens.
+        DispatchQueue.main.async {
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+                  let contentView = window.contentView else {
+                return
+            }
+            let mouseInWindow = window.mouseLocationOutsideOfEventStream
+            let pointInView = contentView.convert(mouseInWindow, from: nil)
+            let anchorPoint: NSPoint
+            if contentView.bounds.contains(pointInView) {
+                anchorPoint = pointInView
+            } else {
+                anchorPoint = NSPoint(x: max(16, contentView.bounds.maxX - 96), y: max(16, contentView.bounds.maxY - 36))
+            }
+            let picker = NSSharingServicePicker(items: [fileURL])
+            picker.show(
+                relativeTo: NSRect(x: anchorPoint.x, y: anchorPoint.y, width: 1, height: 1),
+                of: contentView,
+                preferredEdge: .minY
+            )
+        }
+    }
+
+    private func exportCurrentNote() {
+        guard !store.text.isEmpty else { return }
+        let title = NoteItem(text: store.text).displayTitle
+        exportNote(text: store.text, title: title)
+    }
+
+    private func exportNote(text: String, title: String) {
+        guard !text.isEmpty else { return }
+
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowsOtherFileTypes = false
+        panel.allowedContentTypes = [NoteExport.contentType]
+        panel.nameFieldStringValue = NoteExport.suggestedFilename(forTitle: title)
+        panel.title = "Save Note"
+        panel.prompt = "Save"
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try NoteExport.exportData(for: text).write(to: url, options: .atomic)
+                showToast("Saved \(url.lastPathComponent)", showUndo: false, duration: 2.2)
+            } catch {
+                showToast("Export failed: \(error.localizedDescription)", showUndo: false, duration: 3.0)
+            }
+        }
+
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            panel.begin(completionHandler: handleResponse)
+        }
     }
 
     private func showToast(_ message: String, showUndo: Bool, duration: TimeInterval) {

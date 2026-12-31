@@ -1,8 +1,9 @@
 #!/bin/bash
 # deploy-mac.sh: build a macOS target in ios-tools, install it to /Applications, and launch it.
 #
-#   scripts/deploy-mac.sh notepad                 # Release build, install, launch
-#   scripts/deploy-mac.sh notepad --no-build      # install the last build
+#   scripts/deploy-mac.sh notepad                      # Release build, install, launch
+#   scripts/deploy-mac.sh notepad --no-build           # install the last build
+#   scripts/deploy-mac.sh notepad --replace-duplicates # remove stray copy in other Applications dir
 #   INSTALL_DIR=~/Applications scripts/deploy-mac.sh notepad
 set -euo pipefail
 
@@ -10,12 +11,29 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-  echo "Usage: scripts/deploy-mac.sh <tool-dir> [--no-build]"
+  echo "Usage: scripts/deploy-mac.sh <tool-dir> [--no-build] [--replace-duplicates]"
   exit 2
 fi
 
 TOOL="${1%/}"
-FLAG="${2:-}"
+shift
+NO_BUILD=0
+REPLACE_DUPLICATES=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-build) NO_BUILD=1 ;;
+    --replace-duplicates) REPLACE_DUPLICATES=1 ;;
+    -h|--help)
+      echo "Usage: scripts/deploy-mac.sh <tool-dir> [--no-build] [--replace-duplicates]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      echo "Usage: scripts/deploy-mac.sh <tool-dir> [--no-build] [--replace-duplicates]" >&2
+      exit 2
+      ;;
+  esac
+done
 TOOL_DIR="$ROOT/$TOOL"
 APP_ENV="$TOOL_DIR/app.env"
 
@@ -84,7 +102,7 @@ DEST_APP="${INSTALL_DIR}/${APP_NAME}"
 LOG="$TOOL_DIR/build/deploy-mac.log"
 mkdir -p "$TOOL_DIR/build"
 
-if [ "$FLAG" != "--no-build" ]; then
+if [ "$NO_BUILD" != "1" ]; then
   echo "building ${MAC_SCHEME} (${BUNDLE}) for macOS…"
   if ! xcodebuild -project "$TOOL_DIR/$PROJECT" -scheme "$MAC_SCHEME" -configuration Release \
        -destination 'platform=macOS' -derivedDataPath "$TOOL_DIR/build/dd-mac" \
@@ -99,6 +117,24 @@ fi
 if [ ! -d "$BUILT_APP" ]; then
   echo "Built app not found at $BUILT_APP"
   exit 1
+fi
+
+# Prevent duplicate macOS copies across /Applications and ~/Applications.
+ALT_DIR=""
+if [ "$INSTALL_DIR" = "/Applications" ]; then
+  ALT_DIR="$HOME/Applications"
+elif [ "$INSTALL_DIR" = "$HOME/Applications" ]; then
+  ALT_DIR="/Applications"
+fi
+if [ -n "$ALT_DIR" ] && [ -d "${ALT_DIR}/${APP_NAME}" ]; then
+  if [ "$REPLACE_DUPLICATES" = "1" ]; then
+    echo "removing stray duplicate ${ALT_DIR}/${APP_NAME}…"
+    rm -rf "${ALT_DIR}/${APP_NAME}"
+  else
+    echo "ERROR: Duplicate app bundle exists at ${ALT_DIR}/${APP_NAME} (installing to ${DEST_APP})." >&2
+    echo "Re-run with --replace-duplicates to remove the stray copy." >&2
+    exit 1
+  fi
 fi
 
 # Quit any running instance cleanly and wait for it to exit before replacing the bundle.

@@ -328,6 +328,70 @@ final class NotepadTests: XCTestCase {
         store.deleteNote(id: idToDelete)
         XCTAssertEqual(spy.deletedIDs, [idToDelete])
     }
+
+    // MARK: - Note Export (.txt) Tests
+
+    func testExportTypeAndFilenameSanitization() {
+        XCTAssertEqual(NoteExport.fileExtension, "txt")
+        XCTAssertEqual(NoteExport.contentType.preferredFilenameExtension, "txt")
+
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "Meeting Notes"),
+            "Meeting Notes.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "## Project Plan"),
+            "Project Plan.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "Q4 / Budget: 2026 *final*?"),
+            "Q4 Budget 2026 final.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "   ...   "),
+            "Untitled.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: ""),
+            "Untitled.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "测量化学信号"),
+            "测量化学信号.txt"
+        )
+
+        let veryLongTitle = String(repeating: "a", count: 120)
+        let stem = NoteExport.suggestedBaseFilename(forTitle: veryLongTitle)
+        XCTAssertEqual(stem.count, NoteExport.maxBaseFilenameLength)
+    }
+
+    func testExportDataRoundTripUTF8() {
+        let body = "# Notes\n- Item 1\n- 测量化学信号 ✨\n"
+        let data = NoteExport.exportData(for: body)
+        XCTAssertEqual(String(data: data, encoding: .utf8), body)
+
+        let note = NoteItem(text: body)
+        XCTAssertEqual(note.suggestedExportFilename, "Notes.txt")
+    }
+
+    func testWriteTemporaryExportFileForNativeShare() throws {
+        let url1 = try NoteExport.writeTemporaryExportFile(
+            text: "Meeting / Notes\nAction items",
+            title: "Meeting / Notes",
+            baseDirectory: tempDir
+        )
+        XCTAssertEqual(url1.lastPathComponent, "Meeting Notes.txt")
+        XCTAssertEqual(try String(contentsOf: url1, encoding: .utf8), "Meeting / Notes\nAction items")
+
+        let url2 = try NoteExport.writeTemporaryExportFile(
+            text: "# Weekly Plan\n- Ship 1.6.1",
+            title: "# Weekly Plan",
+            baseDirectory: tempDir
+        )
+        XCTAssertEqual(url2.lastPathComponent, "Weekly Plan.txt")
+        XCTAssertEqual(try String(contentsOf: url2, encoding: .utf8), "# Weekly Plan\n- Ship 1.6.1")
+        XCTAssertNotEqual(url1.deletingLastPathComponent(), url2.deletingLastPathComponent())
+    }
 }
 
 @MainActor

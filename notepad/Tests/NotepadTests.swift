@@ -328,6 +328,57 @@ final class NotepadTests: XCTestCase {
         store.deleteNote(id: idToDelete)
         XCTAssertEqual(spy.deletedIDs, [idToDelete])
     }
+
+    // MARK: - Note Export (.txt / .md) Tests
+
+    func testExportFormatsHaveExpectedExtensionsAndUTTypes() {
+        XCTAssertEqual(NoteExportFormat.txt.fileExtension, "txt")
+        XCTAssertEqual(NoteExportFormat.md.fileExtension, "md")
+        XCTAssertEqual(NoteExportFormat.txt.contentType.preferredFilenameExtension, "txt")
+        XCTAssertEqual(NoteExportFormat.md.contentType.preferredFilenameExtension, "md")
+        XCTAssertTrue(NoteExportFormat.md.contentType.conforms(to: .plainText))
+    }
+
+    func testExportFilenameSanitization() {
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "Meeting Notes", format: .txt),
+            "Meeting Notes.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "## Project Plan", format: .md),
+            "Project Plan.md"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "Q4 / Budget: 2026 *final*?", format: .txt),
+            "Q4 Budget 2026 final.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "   ...   ", format: .md),
+            "Untitled.md"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "", format: .txt),
+            "Untitled.txt"
+        )
+        XCTAssertEqual(
+            NoteExport.suggestedFilename(forTitle: "测量化学信号", format: .md),
+            "测量化学信号.md"
+        )
+
+        let veryLongTitle = String(repeating: "a", count: 120)
+        let stem = NoteExport.suggestedBaseFilename(forTitle: veryLongTitle)
+        XCTAssertEqual(stem.count, NoteExport.maxBaseFilenameLength)
+    }
+
+    func testExportDataRoundTripUTF8() {
+        let body = "# Notes\n- Item 1\n- 测量化学信号 ✨\n"
+        let data = NoteExport.exportData(for: body)
+        XCTAssertEqual(String(data: data, encoding: .utf8), body)
+
+        let note = NoteItem(text: body)
+        XCTAssertEqual(note.suggestedExportFilename(format: .md), "Notes.md")
+        XCTAssertEqual(note.suggestedExportFilename(format: .txt), "Notes.txt")
+    }
 }
 
 @MainActor

@@ -5,6 +5,8 @@ import SwiftUI
 enum MacNotepadCommand {
     case newNote
     case deleteCurrentNote
+    case exportAsText
+    case exportAsMarkdown
     case pasteIntoNote
     case copyAll
     case clearNote
@@ -135,6 +137,20 @@ struct NotepadMacApp: App {
                 }
                 .keyboardShortcut(.delete, modifiers: [.command, .option])
                 .disabled(!store.hasMultipleNotes && store.text.isEmpty)
+            }
+
+            CommandGroup(replacing: .saveItem) {
+                Button("Export as Plain Text (.txt)…") {
+                    commands.send(.exportAsText)
+                }
+                .keyboardShortcut("e", modifiers: .command)
+                .disabled(store.text.isEmpty)
+
+                Button("Export as Markdown (.md)…") {
+                    commands.send(.exportAsMarkdown)
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(store.text.isEmpty)
             }
 
             CommandGroup(after: .pasteboard) {

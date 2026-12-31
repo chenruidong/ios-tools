@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MacContentView: View {
     @ObservedObject var store: ScratchpadStore
@@ -170,6 +171,16 @@ struct MacContentView: View {
             }
             .disabled(note.text.isEmpty)
 
+            Button("Export as .txt…") {
+                exportNote(text: note.text, title: note.displayTitle, format: .txt)
+            }
+            .disabled(note.text.isEmpty)
+
+            Button("Export as .md…") {
+                exportNote(text: note.text, title: note.displayTitle, format: .md)
+            }
+            .disabled(note.text.isEmpty)
+
             Divider()
 
             Button("Delete Note", role: .destructive) {
@@ -217,6 +228,22 @@ struct MacContentView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+
+            Menu {
+                Button("Save as Plain Text (.txt)…") {
+                    exportCurrentNote(format: .txt)
+                }
+                Button("Save as Markdown (.md)…") {
+                    exportCurrentNote(format: .md)
+                }
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(store.text.isEmpty)
+            .help("Export note as .txt (⌘E) or .md (⌘⇧E)")
 
             Button {
                 performNewNote()
@@ -433,6 +460,10 @@ struct MacContentView: View {
             performNewNote()
         case .deleteCurrentNote:
             deleteNote(store.activeNoteID)
+        case .exportAsText:
+            exportCurrentNote(format: .txt)
+        case .exportAsMarkdown:
+            exportCurrentNote(format: .md)
         case .pasteIntoNote:
             performPasteFromClipboard()
         case .copyAll:
@@ -543,6 +574,41 @@ struct MacContentView: View {
         pendingSelection = restoredRange
         requestEditorFocus()
         showToast("Restored", showUndo: false, duration: 1.6)
+    }
+
+    private func exportCurrentNote(format: NoteExportFormat) {
+        guard !store.text.isEmpty else { return }
+        let title = NoteItem(text: store.text).displayTitle
+        exportNote(text: store.text, title: title, format: format)
+    }
+
+    private func exportNote(text: String, title: String, format: NoteExportFormat) {
+        guard !text.isEmpty else { return }
+
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowsOtherFileTypes = false
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = NoteExport.suggestedFilename(forTitle: title, format: format)
+        panel.title = "Export Note"
+        panel.prompt = "Save"
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try NoteExport.exportData(for: text).write(to: url, options: .atomic)
+                showToast("Saved \(url.lastPathComponent)", showUndo: false, duration: 2.2)
+            } catch {
+                showToast("Export failed: \(error.localizedDescription)", showUndo: false, duration: 3.0)
+            }
+        }
+
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            panel.begin(completionHandler: handleResponse)
+        }
     }
 
     private func showToast(_ message: String, showUndo: Bool, duration: TimeInterval) {

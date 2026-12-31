@@ -5,6 +5,7 @@ struct NoteListSidebar: View {
     @ObservedObject var store: ScratchpadStore
     let onSelectNote: (UUID) -> Void
     let onNewNote: () -> Void
+    var onExportNote: ((NoteItem, NoteExportFormat) -> Void)? = nil
     let onClose: () -> Void
 
     var body: some View {
@@ -71,6 +72,31 @@ struct NoteListSidebar: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if let onExportNote {
+                            Button {
+                                onExportNote(note, .txt)
+                            } label: {
+                                Label("Export as .txt", systemImage: "doc.plaintext")
+                            }
+                            .disabled(note.text.isEmpty)
+
+                            Button {
+                                onExportNote(note, .md)
+                            } label: {
+                                Label("Export as .md", systemImage: "doc.richtext")
+                            }
+                            .disabled(note.text.isEmpty)
+
+                            Divider()
+                        }
+
+                        Button(role: .destructive) {
+                            store.deleteNote(id: note.id)
+                        } label: {
+                            Label("Delete Note", systemImage: "trash")
+                        }
+                    }
                     .listRowBackground(
                         isActive
                             ? Color.accentColor.opacity(0.12)

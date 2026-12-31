@@ -82,4 +82,41 @@ enum NoteExport {
     static func exportData(for text: String) -> Data {
         Data(text.utf8)
     }
+
+    /// Writes the note to a uniquely-scoped temporary file with its sanitized `.txt` or `.md`
+    /// filename so Apple's native share sheet (`UIActivityViewController` / `NSSharingServicePicker`)
+    /// shares an actual file attachment with AirDrop, Files, Mail, Messages, and third-party apps.
+    static func writeTemporaryExportFile(
+        text: String,
+        title: String,
+        format: NoteExportFormat,
+        baseDirectory: URL? = nil
+    ) throws -> URL {
+        let fm = FileManager.default
+        let root = (baseDirectory ?? fm.temporaryDirectory)
+            .appendingPathComponent("NotepadExports", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Clean up stale export folders (> 1 hour old) without racing against async share targets.
+        let cutoff = Date().addingTimeInterval(-3600)
+        if let entries = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: .skipsHiddenFiles
+        ) {
+            for entry in entries {
+                let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if modified < cutoff {
+                    try? fm.removeItem(at: entry)
+                }
+            }
+        }
+
+        let subdir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: subdir, withIntermediateDirectories: true)
+
+        let fileURL = subdir.appendingPathComponent(suggestedFilename(forTitle: title, format: format))
+        try exportData(for: text).write(to: fileURL, options: .atomic)
+        return fileURL
+    }
 }

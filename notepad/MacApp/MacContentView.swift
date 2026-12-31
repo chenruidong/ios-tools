@@ -171,12 +171,24 @@ struct MacContentView: View {
             }
             .disabled(note.text.isEmpty)
 
-            Button("Export as .txt…") {
+            Button("Share .txt File…") {
+                shareNote(text: note.text, title: note.displayTitle, format: .txt)
+            }
+            .disabled(note.text.isEmpty)
+
+            Button("Share .md File…") {
+                shareNote(text: note.text, title: note.displayTitle, format: .md)
+            }
+            .disabled(note.text.isEmpty)
+
+            Divider()
+
+            Button("Save as .txt…") {
                 exportNote(text: note.text, title: note.displayTitle, format: .txt)
             }
             .disabled(note.text.isEmpty)
 
-            Button("Export as .md…") {
+            Button("Save as .md…") {
                 exportNote(text: note.text, title: note.displayTitle, format: .md)
             }
             .disabled(note.text.isEmpty)
@@ -230,6 +242,15 @@ struct MacContentView: View {
             }
 
             Menu {
+                Button("Share .txt File…") {
+                    shareCurrentNote(format: .txt)
+                }
+                Button("Share .md File…") {
+                    shareCurrentNote(format: .md)
+                }
+
+                Divider()
+
                 Button("Save as Plain Text (.txt)…") {
                     exportCurrentNote(format: .txt)
                 }
@@ -237,13 +258,13 @@ struct MacContentView: View {
                     exportCurrentNote(format: .md)
                 }
             } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
+                Label("Share", systemImage: "square.and.arrow.up")
             }
             .menuStyle(.borderedButton)
             .controlSize(.small)
             .fixedSize()
             .disabled(store.text.isEmpty)
-            .help("Export note as .txt (⌘E) or .md (⌘⇧E)")
+            .help("Share or save note as .txt (⌘E) or .md (⌘⇧E)")
 
             Button {
                 performNewNote()
@@ -460,6 +481,10 @@ struct MacContentView: View {
             performNewNote()
         case .deleteCurrentNote:
             deleteNote(store.activeNoteID)
+        case .shareAsText:
+            shareCurrentNote(format: .txt)
+        case .shareAsMarkdown:
+            shareCurrentNote(format: .md)
         case .exportAsText:
             exportCurrentNote(format: .txt)
         case .exportAsMarkdown:
@@ -574,6 +599,49 @@ struct MacContentView: View {
         pendingSelection = restoredRange
         requestEditorFocus()
         showToast("Restored", showUndo: false, duration: 1.6)
+    }
+
+    private func shareCurrentNote(format: NoteExportFormat) {
+        guard !store.text.isEmpty else { return }
+        let title = NoteItem(text: store.text).displayTitle
+        shareNote(text: store.text, title: title, format: format)
+    }
+
+    private func shareNote(text: String, title: String, format: NoteExportFormat) {
+        guard !text.isEmpty else { return }
+        let fileURL: URL
+        do {
+            fileURL = try NoteExport.writeTemporaryExportFile(
+                text: text,
+                title: title,
+                format: format
+            )
+        } catch {
+            showToast("Share failed: \(error.localizedDescription)", showUndo: false, duration: 2.5)
+            return
+        }
+
+        // Wait one runloop turn so the SwiftUI Menu finishes closing before NSSharingServicePicker opens.
+        DispatchQueue.main.async {
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+                  let contentView = window.contentView else {
+                return
+            }
+            let mouseInWindow = window.mouseLocationOutsideOfEventStream
+            let pointInView = contentView.convert(mouseInWindow, from: nil)
+            let anchorPoint: NSPoint
+            if contentView.bounds.contains(pointInView) {
+                anchorPoint = pointInView
+            } else {
+                anchorPoint = NSPoint(x: max(16, contentView.bounds.maxX - 96), y: max(16, contentView.bounds.maxY - 36))
+            }
+            let picker = NSSharingServicePicker(items: [fileURL])
+            picker.show(
+                relativeTo: NSRect(x: anchorPoint.x, y: anchorPoint.y, width: 1, height: 1),
+                of: contentView,
+                preferredEdge: .minY
+            )
+        }
     }
 
     private func exportCurrentNote(format: NoteExportFormat) {

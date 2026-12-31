@@ -379,6 +379,27 @@ final class NotepadTests: XCTestCase {
         XCTAssertEqual(note.suggestedExportFilename(format: .md), "Notes.md")
         XCTAssertEqual(note.suggestedExportFilename(format: .txt), "Notes.txt")
     }
+
+    func testWriteTemporaryExportFileForNativeShare() throws {
+        let txtURL = try NoteExport.writeTemporaryExportFile(
+            text: "Meeting / Notes\nAction items",
+            title: "Meeting / Notes",
+            format: .txt,
+            baseDirectory: tempDir
+        )
+        XCTAssertEqual(txtURL.lastPathComponent, "Meeting Notes.txt")
+        XCTAssertEqual(try String(contentsOf: txtURL, encoding: .utf8), "Meeting / Notes\nAction items")
+
+        let mdURL = try NoteExport.writeTemporaryExportFile(
+            text: "# Weekly Plan\n- Ship 1.6.1",
+            title: "# Weekly Plan",
+            format: .md,
+            baseDirectory: tempDir
+        )
+        XCTAssertEqual(mdURL.lastPathComponent, "Weekly Plan.md")
+        XCTAssertEqual(try String(contentsOf: mdURL, encoding: .utf8), "# Weekly Plan\n- Ship 1.6.1")
+        XCTAssertNotEqual(txtURL.deletingLastPathComponent(), mdURL.deletingLastPathComponent())
+    }
 }
 
 @MainActor

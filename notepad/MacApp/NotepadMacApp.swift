@@ -5,6 +5,8 @@ import SwiftUI
 enum MacNotepadCommand {
     case newNote
     case deleteCurrentNote
+    case shareAsText
+    case shareAsMarkdown
     case exportAsText
     case exportAsMarkdown
     case pasteIntoNote
@@ -140,13 +142,25 @@ struct NotepadMacApp: App {
             }
 
             CommandGroup(replacing: .saveItem) {
-                Button("Export as Plain Text (.txt)…") {
+                Button("Share .txt File…") {
+                    commands.send(.shareAsText)
+                }
+                .disabled(store.text.isEmpty)
+
+                Button("Share .md File…") {
+                    commands.send(.shareAsMarkdown)
+                }
+                .disabled(store.text.isEmpty)
+
+                Divider()
+
+                Button("Save as Plain Text (.txt)…") {
                     commands.send(.exportAsText)
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(store.text.isEmpty)
 
-                Button("Export as Markdown (.md)…") {
+                Button("Save as Markdown (.md)…") {
                     commands.send(.exportAsMarkdown)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var store: ScratchpadStore
@@ -17,10 +16,6 @@ struct ContentView: View {
     @State private var justCopied = false
     @State private var toastTask: Task<Void, Never>?
     @State private var showingNoteList = false
-    @State private var isExporting = false
-    @State private var exportDocument = NoteTextDocument()
-    @State private var exportFormat: NoteExportFormat = .txt
-    @State private var exportFilename = NoteExport.suggestedFilename(forTitle: "", format: .txt)
 
     private var isRegularWidth: Bool {
         horizontalSizeClass == .regular
@@ -55,8 +50,8 @@ struct ContentView: View {
                     onNewNote: {
                         performNewNote()
                     },
-                    onExportNote: { note, format in
-                        performExport(text: note.text, title: note.displayTitle, format: format)
+                    onShareNote: { note, format in
+                        performShare(text: note.text, title: note.displayTitle, format: format)
                     },
                     onClose: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
@@ -70,14 +65,6 @@ struct ContentView: View {
         .background(Color(.systemBackground))
         .sheet(isPresented: compactSheetBinding) {
             NoteListSheet(store: store)
-        }
-        .fileExporter(
-            isPresented: $isExporting,
-            document: exportDocument,
-            contentType: exportFormat.contentType,
-            defaultFilename: exportFilename
-        ) { result in
-            handleExportCompletion(result)
         }
         .onAppear {
             if store.consumePendingActionFocus() {
@@ -143,15 +130,15 @@ struct ContentView: View {
 
             Menu {
                 Button {
-                    performExportCurrentNote(format: .txt)
+                    performShareCurrentNote(format: .txt)
                 } label: {
-                    Label("Save as Plain Text (.txt)", systemImage: "doc.plaintext")
+                    Label("Share as Plain Text (.txt)", systemImage: "doc.plaintext")
                 }
 
                 Button {
-                    performExportCurrentNote(format: .md)
+                    performShareCurrentNote(format: .md)
                 } label: {
-                    Label("Save as Markdown (.md)", systemImage: "doc.richtext")
+                    Label("Share as Markdown (.md)", systemImage: "doc.richtext")
                 }
             } label: {
                 Image(systemName: "square.and.arrow.up")
@@ -160,8 +147,8 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(store.text.isEmpty)
-            .accessibilityLabel("Export note")
-            .accessibilityIdentifier("exportNoteButton")
+            .accessibilityLabel("Share note")
+            .accessibilityIdentifier("shareNoteButton")
 
             Button {
                 performNewNote()
@@ -422,32 +409,38 @@ struct ContentView: View {
         showToast("Restored", showUndo: false, duration: 1.8)
     }
 
-    private func performExportCurrentNote(format: NoteExportFormat) {
+    private func performShareCurrentNote(format: NoteExportFormat) {
         guard !store.text.isEmpty else { return }
         let title = NoteItem(text: store.text).displayTitle
-        performExport(text: store.text, title: title, format: format)
+        performShare(text: store.text, title: title, format: format)
     }
 
-    private func performExport(text: String, title: String, format: NoteExportFormat) {
+    private func performShare(text: String, title: String, format: NoteExportFormat) {
         guard !text.isEmpty else { return }
         isFocused = false
-        exportDocument = NoteTextDocument(text: text)
-        exportFormat = format
-        exportFilename = NoteExport.suggestedFilename(forTitle: title, format: format)
-        isExporting = true
-    }
 
-    private func handleExportCompletion(_ result: Result<URL, Error>) {
-        switch result {
-        case .success(let url):
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            showToast("Saved \(url.lastPathComponent)", showUndo: false, duration: 2.2)
-        case .failure(let error):
-            let nsError = error as NSError
-            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
-                return
+        let fileURL: URL
+        do {
+            fileURL = try NoteExport.writeTemporaryExportFile(
+                text: text,
+                title: title,
+                format: format
+            )
+        } catch {
+            showToast("Share failed", showUndo: false, duration: 2.2)
+            return
+        }
+
+        // Wait one runloop turn so the Menu finishes dismissing cleanly before presenting the share sheet.
+        DispatchQueue.main.async {
+            let presented = NativeShareSheet.present(fileURL: fileURL) { completed in
+                if completed {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
             }
-            showToast("Export failed", showUndo: false, duration: 2.5)
+            if !presented {
+                showToast("Unable to open Share Sheet", showUndo: false, duration: 2.2)
+            }
         }
     }
 
